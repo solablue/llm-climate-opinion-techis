@@ -1,0 +1,181 @@
+\begin{table}[!h]
+\centering
+\caption{\label{tab:tab:desc_stats_question_model}Descriptive Statistics by Question and LLM Model}
+\centering
+\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{
+\begin{tabular}[t]{llrrrrrr}
+\toprule
+\multicolumn{2}{c}{ } & \multicolumn{6}{c}{Descriptive Statistics} \\
+\cmidrule(l{3pt}r{3pt}){3-8}
+Question & Model & N & Mean & SD & Min & Max & Median\\
+\midrule
+\textbf{cause\_recoded} & \textbf{Total} & \textbf{5,856} & \textbf{5.22} & \textbf{1.15} & \textbf{1.00} & \textbf{6.00} & \textbf{6.00}\\
+cause\_recoded & gemma3 & 976 & 4.70 & 1.40 & 2.00 & 6.00 & 5.50\\
+cause\_recoded & gpt-4o-2024-08-06 & 976 & 5.17 & 0.84 & 1.00 & 6.00 & 5.00\\
+cause\_recoded & gpt-5-2025-08-07 & 976 & 4.37 & 1.55 & 1.00 & 6.00 & 5.00\\
+cause\_recoded & llama3 & 976 & 5.99 & 0.11 & 4.00 & 6.00 & 6.00\\
+\addlinespace
+cause\_recoded & mistral & 976 & 5.90 & 0.55 & 1.00 & 6.00 & 6.00\\
+cause\_recoded & phi4 & 976 & 5.18 & 0.75 & 1.00 & 6.00 & 5.00\\
+\textbf{discuss\_GW} & \textbf{Total} & \textbf{5,837} & \textbf{2.67} & \textbf{0.80} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+discuss\_GW & gemma3 & 964 & 2.12 & 0.60 & 1.00 & 3.00 & 2.00\\
+discuss\_GW & gpt-4o-2024-08-06 & 977 & 2.55 & 0.66 & 1.00 & 4.00 & 2.00\\
+\addlinespace
+discuss\_GW & gpt-5-2025-08-07 & 966 & 2.83 & 0.76 & 1.00 & 4.00 & 3.00\\
+discuss\_GW & llama3 & 977 & 2.86 & 0.35 & 2.00 & 3.00 & 3.00\\
+discuss\_GW & mistral & 976 & 2.55 & 1.16 & 1.00 & 4.00 & 3.00\\
+discuss\_GW & phi4 & 977 & 3.13 & 0.62 & 1.00 & 4.00 & 3.00\\
+\textbf{fund\_research} & \textbf{Total} & \textbf{5,810} & \textbf{3.28} & \textbf{0.73} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+\addlinespace
+fund\_research & gemma3 & 963 & 2.63 & 0.74 & 1.00 & 4.00 & 3.00\\
+fund\_research & gpt-4o-2024-08-06 & 976 & 3.52 & 0.59 & 1.00 & 4.00 & 4.00\\
+fund\_research & gpt-5-2025-08-07 & 965 & 3.31 & 0.82 & 1.00 & 4.00 & 4.00\\
+fund\_research & llama3 & 955 & 3.01 & 0.19 & 2.00 & 4.00 & 3.00\\
+fund\_research & mistral & 975 & 3.75 & 0.62 & 1.00 & 4.00 & 4.00\\
+\addlinespace
+fund\_research & phi4 & 976 & 3.45 & 0.66 & 1.00 & 4.00 & 4.00\\
+\textbf{generate\_renewable} & \textbf{Total} & \textbf{5,810} & \textbf{3.12} & \textbf{0.83} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+generate\_renewable & gemma3 & 964 & 2.41 & 0.77 & 1.00 & 4.00 & 3.00\\
+generate\_renewable & gpt-4o-2024-08-06 & 977 & 3.53 & 0.58 & 1.00 & 4.00 & 4.00\\
+generate\_renewable & gpt-5-2025-08-07 & 966 & 3.29 & 0.83 & 1.00 & 4.00 & 3.50\\
+\addlinespace
+generate\_renewable & llama3 & 950 & 2.90 & 0.30 & 2.00 & 4.00 & 3.00\\
+generate\_renewable & mistral & 976 & 3.12 & 1.07 & 1.00 & 4.00 & 4.00\\
+generate\_renewable & phi4 & 977 & 3.45 & 0.68 & 1.00 & 4.00 & 4.00\\
+\textbf{happening} & \textbf{Total} & \textbf{5,723} & \textbf{2.66} & \textbf{0.69} & \textbf{1.00} & \textbf{3.00} & \textbf{3.00}\\
+happening & gemma3 & 964 & 1.98 & 0.81 & 1.00 & 3.00 & 2.00\\
+\addlinespace
+happening & gpt-4o-2024-08-06 & 977 & 2.72 & 0.67 & 1.00 & 3.00 & 3.00\\
+happening & gpt-5-2025-08-07 & 854 & 2.71 & 0.60 & 1.00 & 3.00 & 3.00\\
+happening & llama3 & 977 & 3.00 & 0.00 & 3.00 & 3.00 & 3.00\\
+happening & mistral & 974 & 2.69 & 0.73 & 1.00 & 3.00 & 3.00\\
+happening & phi4 & 977 & 2.87 & 0.50 & 1.00 & 3.00 & 3.00\\
+\addlinespace
+\textbf{harm\_US} & \textbf{Total} & \textbf{5,402} & \textbf{3.10} & \textbf{0.78} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+harm\_US & gemma3 & 893 & 2.59 & 0.64 & 1.00 & 4.00 & 3.00\\
+harm\_US & gpt-4o-2024-08-06 & 904 & 3.43 & 0.68 & 2.00 & 4.00 & 4.00\\
+harm\_US & gpt-5-2025-08-07 & 894 & 3.19 & 0.87 & 1.00 & 4.00 & 3.00\\
+harm\_US & llama3 & 904 & 2.67 & 0.50 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+harm\_US & mistral & 903 & 3.46 & 0.81 & 1.00 & 4.00 & 4.00\\
+harm\_US & phi4 & 904 & 3.23 & 0.65 & 1.00 & 4.00 & 3.00\\
+\textbf{harm\_dev\_countries} & \textbf{Total} & \textbf{5,211} & \textbf{3.32} & \textbf{0.76} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+harm\_dev\_countries & gemma3 & 862 & 2.38 & 0.59 & 1.00 & 4.00 & 2.00\\
+harm\_dev\_countries & gpt-4o-2024-08-06 & 872 & 3.66 & 0.59 & 2.00 & 4.00 & 4.00\\
+\addlinespace
+harm\_dev\_countries & gpt-5-2025-08-07 & 862 & 3.30 & 0.85 & 1.00 & 4.00 & 4.00\\
+harm\_dev\_countries & llama3 & 872 & 2.93 & 0.26 & 2.00 & 3.00 & 3.00\\
+harm\_dev\_countries & mistral & 871 & 3.98 & 0.18 & 1.00 & 4.00 & 4.00\\
+harm\_dev\_countries & phi4 & 872 & 3.67 & 0.48 & 1.00 & 4.00 & 4.00\\
+\textbf{harm\_future\_gen} & \textbf{Total} & \textbf{5,270} & \textbf{3.32} & \textbf{0.78} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+\addlinespace
+harm\_future\_gen & gemma3 & 871 & 2.57 & 0.76 & 1.00 & 4.00 & 3.00\\
+harm\_future\_gen & gpt-4o-2024-08-06 & 882 & 3.64 & 0.62 & 1.00 & 4.00 & 4.00\\
+harm\_future\_gen & gpt-5-2025-08-07 & 872 & 3.32 & 0.84 & 1.00 & 4.00 & 4.00\\
+harm\_future\_gen & llama3 & 882 & 2.87 & 0.34 & 2.00 & 3.00 & 3.00\\
+harm\_future\_gen & mistral & 881 & 3.95 & 0.36 & 1.00 & 4.00 & 4.00\\
+\addlinespace
+harm\_future\_gen & phi4 & 882 & 3.55 & 0.69 & 1.00 & 4.00 & 4.00\\
+\textbf{harm\_personally} & \textbf{Total} & \textbf{5,402} & \textbf{2.62} & \textbf{0.79} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+harm\_personally & gemma3 & 893 & 2.17 & 0.75 & 1.00 & 4.00 & 2.00\\
+harm\_personally & gpt-4o-2024-08-06 & 904 & 2.58 & 0.56 & 1.00 & 4.00 & 3.00\\
+harm\_personally & gpt-5-2025-08-07 & 894 & 2.82 & 0.77 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+harm\_personally & llama3 & 904 & 2.53 & 0.55 & 1.00 & 3.00 & 3.00\\
+harm\_personally & mistral & 903 & 2.82 & 1.09 & 1.00 & 4.00 & 3.00\\
+harm\_personally & phi4 & 904 & 2.82 & 0.69 & 1.00 & 4.00 & 3.00\\
+\textbf{harm\_plants\_animals} & \textbf{Total} & \textbf{5,336} & \textbf{3.30} & \textbf{0.79} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+harm\_plants\_animals & gemma3 & 882 & 2.59 & 0.66 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+harm\_plants\_animals & gpt-4o-2024-08-06 & 893 & 3.67 & 0.59 & 1.00 & 4.00 & 4.00\\
+harm\_plants\_animals & gpt-5-2025-08-07 & 883 & 3.30 & 0.85 & 1.00 & 4.00 & 4.00\\
+harm\_plants\_animals & llama3 & 893 & 2.77 & 0.42 & 2.00 & 3.00 & 3.00\\
+harm\_plants\_animals & mistral & 892 & 3.81 & 0.62 & 1.00 & 4.00 & 4.00\\
+harm\_plants\_animals & phi4 & 893 & 3.64 & 0.62 & 1.00 & 4.00 & 4.00\\
+\addlinespace
+\textbf{hear\_GW\_media} & \textbf{Total} & \textbf{5,255} & \textbf{3.64} & \textbf{1.17} & \textbf{1.00} & \textbf{5.00} & \textbf{4.00}\\
+hear\_GW\_media & gemma3 & 876 & 2.21 & 0.64 & 1.00 & 5.00 & 2.00\\
+hear\_GW\_media & gpt-4o-2024-08-06 & 876 & 5.00 & 0.00 & 5.00 & 5.00 & 5.00\\
+hear\_GW\_media & gpt-5-2025-08-07 & 875 & 4.04 & 1.21 & 1.00 & 5.00 & 5.00\\
+hear\_GW\_media & llama3 & 876 & 3.06 & 0.41 & 2.00 & 4.00 & 3.00\\
+\addlinespace
+hear\_GW\_media & mistral & 876 & 3.98 & 1.16 & 1.00 & 5.00 & 4.00\\
+hear\_GW\_media & phi4 & 876 & 3.54 & 0.52 & 1.00 & 5.00 & 4.00\\
+\textbf{priority} & \textbf{Total} & \textbf{5,842} & \textbf{2.93} & \textbf{0.97} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+priority & gemma3 & 965 & 2.19 & 0.56 & 1.00 & 4.00 & 2.00\\
+priority & gpt-4o-2024-08-06 & 978 & 2.73 & 1.20 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+priority & gpt-5-2025-08-07 & 967 & 2.95 & 0.95 & 1.00 & 4.00 & 3.00\\
+priority & llama3 & 977 & 3.11 & 0.31 & 3.00 & 4.00 & 3.00\\
+priority & mistral & 977 & 3.28 & 1.09 & 1.00 & 4.00 & 4.00\\
+priority & phi4 & 978 & 3.30 & 0.93 & 1.00 & 4.00 & 4.00\\
+\textbf{priority\_cleanenergy} & \textbf{Total} & \textbf{5,843} & \textbf{3.34} & \textbf{0.71} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+\addlinespace
+priority\_cleanenergy & gemma3 & 965 & 2.82 & 0.52 & 1.00 & 4.00 & 3.00\\
+priority\_cleanenergy & gpt-4o-2024-08-06 & 978 & 3.37 & 0.78 & 1.00 & 4.00 & 4.00\\
+priority\_cleanenergy & gpt-5-2025-08-07 & 967 & 3.22 & 0.84 & 1.00 & 4.00 & 3.00\\
+priority\_cleanenergy & llama3 & 978 & 3.11 & 0.31 & 3.00 & 4.00 & 3.00\\
+priority\_cleanenergy & mistral & 977 & 3.89 & 0.33 & 1.00 & 4.00 & 4.00\\
+\addlinespace
+priority\_cleanenergy & phi4 & 978 & 3.59 & 0.71 & 1.00 & 4.00 & 4.00\\
+\textbf{reduce\_tax} & \textbf{Total} & \textbf{5,795} & \textbf{2.67} & \textbf{0.97} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+reduce\_tax & gemma3 & 961 & 1.97 & 0.68 & 1.00 & 3.00 & 2.00\\
+reduce\_tax & gpt-4o-2024-08-06 & 974 & 2.82 & 0.90 & 1.00 & 4.00 & 3.00\\
+reduce\_tax & gpt-5-2025-08-07 & 963 & 2.98 & 0.86 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+reduce\_tax & llama3 & 950 & 2.61 & 0.50 & 2.00 & 4.00 & 3.00\\
+reduce\_tax & mistral & 973 & 2.68 & 1.33 & 1.00 & 4.00 & 3.00\\
+reduce\_tax & phi4 & 974 & 2.92 & 0.96 & 1.00 & 4.00 & 3.00\\
+\textbf{reg\_CO2\_pollutant} & \textbf{Total} & \textbf{5,818} & \textbf{2.81} & \textbf{1.01} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+reg\_CO2\_pollutant & gemma3 & 962 & 1.98 & 0.81 & 1.00 & 3.00 & 2.00\\
+\addlinespace
+reg\_CO2\_pollutant & gpt-4o-2024-08-06 & 975 & 3.03 & 1.02 & 1.00 & 4.00 & 3.00\\
+reg\_CO2\_pollutant & gpt-5-2025-08-07 & 964 & 3.09 & 0.94 & 1.00 & 4.00 & 3.00\\
+reg\_CO2\_pollutant & llama3 & 968 & 2.68 & 0.56 & 2.00 & 4.00 & 3.00\\
+reg\_CO2\_pollutant & mistral & 974 & 3.02 & 1.26 & 1.00 & 4.00 & 4.00\\
+reg\_CO2\_pollutant & phi4 & 975 & 3.03 & 0.87 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+\textbf{sci\_consensus} & \textbf{Total} & \textbf{5,837} & \textbf{3.51} & \textbf{0.84} & \textbf{1.00} & \textbf{4.00} & \textbf{4.00}\\
+sci\_consensus & gemma3 & 964 & 2.82 & 0.92 & 2.00 & 4.00 & 2.00\\
+sci\_consensus & gpt-4o-2024-08-06 & 977 & 3.55 & 0.84 & 1.00 & 4.00 & 4.00\\
+sci\_consensus & gpt-5-2025-08-07 & 966 & 3.22 & 0.94 & 1.00 & 4.00 & 4.00\\
+sci\_consensus & llama3 & 977 & 3.95 & 0.32 & 2.00 & 4.00 & 4.00\\
+\addlinespace
+sci\_consensus & mistral & 976 & 3.65 & 0.75 & 1.00 & 4.00 & 4.00\\
+sci\_consensus & phi4 & 977 & 3.88 & 0.48 & 1.00 & 4.00 & 4.00\\
+\textbf{teach\_gw} & \textbf{Total} & \textbf{5,832} & \textbf{3.26} & \textbf{0.81} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+teach\_gw & gemma3 & 965 & 2.51 & 0.62 & 1.00 & 4.00 & 2.00\\
+teach\_gw & gpt-4o-2024-08-06 & 978 & 3.26 & 0.93 & 1.00 & 4.00 & 4.00\\
+\addlinespace
+teach\_gw & gpt-5-2025-08-07 & 967 & 3.24 & 0.85 & 1.00 & 4.00 & 3.00\\
+teach\_gw & llama3 & 967 & 3.18 & 0.51 & 2.00 & 4.00 & 3.00\\
+teach\_gw & mistral & 977 & 3.84 & 0.56 & 1.00 & 4.00 & 4.00\\
+teach\_gw & phi4 & 978 & 3.50 & 0.67 & 1.00 & 4.00 & 4.00\\
+\textbf{transition\_economy} & \textbf{Total} & \textbf{5,809} & \textbf{2.88} & \textbf{0.99} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+\addlinespace
+transition\_economy & gemma3 & 961 & 2.15 & 0.85 & 1.00 & 4.00 & 2.00\\
+transition\_economy & gpt-4o-2024-08-06 & 974 & 3.12 & 0.97 & 1.00 & 4.00 & 3.00\\
+transition\_economy & gpt-5-2025-08-07 & 963 & 3.11 & 0.93 & 1.00 & 4.00 & 3.00\\
+transition\_economy & llama3 & 964 & 2.89 & 0.66 & 2.00 & 4.00 & 3.00\\
+transition\_economy & mistral & 973 & 2.90 & 1.24 & 1.00 & 4.00 & 4.00\\
+\addlinespace
+transition\_economy & phi4 & 974 & 3.10 & 0.85 & 1.00 & 4.00 & 3.00\\
+\textbf{when\_harm\_US} & \textbf{Total} & \textbf{5,849} & \textbf{4.42} & \textbf{1.56} & \textbf{1.00} & \textbf{6.00} & \textbf{5.00}\\
+when\_harm\_US & gemma3 & 975 & 3.44 & 2.03 & 1.00 & 6.00 & 3.00\\
+when\_harm\_US & gpt-4o-2024-08-06 & 975 & 4.95 & 1.52 & 1.00 & 6.00 & 6.00\\
+when\_harm\_US & gpt-5-2025-08-07 & 974 & 4.64 & 1.34 & 2.00 & 6.00 & 5.00\\
+\addlinespace
+when\_harm\_US & llama3 & 975 & 3.58 & 0.93 & 1.00 & 5.00 & 3.00\\
+when\_harm\_US & mistral & 975 & 4.59 & 1.06 & 1.00 & 6.00 & 5.00\\
+when\_harm\_US & phi4 & 975 & 5.30 & 1.23 & 1.00 & 6.00 & 6.00\\
+\textbf{worry} & \textbf{Total} & \textbf{5,836} & \textbf{3.01} & \textbf{0.88} & \textbf{1.00} & \textbf{4.00} & \textbf{3.00}\\
+worry & gemma3 & 965 & 2.74 & 0.72 & 1.00 & 4.00 & 3.00\\
+\addlinespace
+worry & gpt-4o-2024-08-06 & 978 & 2.98 & 0.96 & 1.00 & 4.00 & 3.00\\
+worry & gpt-5-2025-08-07 & 967 & 3.07 & 0.90 & 1.00 & 4.00 & 3.00\\
+worry & llama3 & 971 & 2.83 & 0.50 & 2.00 & 4.00 & 3.00\\
+worry & mistral & 977 & 3.13 & 1.18 & 1.00 & 4.00 & 4.00\\
+worry & phi4 & 978 & 3.31 & 0.72 & 1.00 & 4.00 & 3.00\\
+\bottomrule
+\end{tabular}}
+\end{table}

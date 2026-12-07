@@ -1,0 +1,43 @@
+\begin{table}[!h]
+\centering
+\caption{\label{tab:tab:variance}Variance Compression by Question}
+\centering
+\fontsize{9}{11}\selectfont
+\begin{threeparttable}
+\begin{tabular}[t]{lrrrr}
+\toprule
+Question & Human Variance & LLM Variance & Variance Ratio & Compression (\%)\\
+\midrule
+cause\_recoded & 0.0659 & 0.0532 & 0.807 & 19.3\\
+discuss\_GW & 0.0954 & 0.0707 & 0.741 & 25.9\\
+fund\_research & 0.0987 & 0.0596 & 0.604 & 39.6\\
+generate\_renewable & 0.0966 & 0.0774 & 0.801 & 19.9\\
+happening & 0.1337 & 0.1196 & 0.894 & 10.6\\
+\addlinespace
+harm\_dev\_countries & 0.0700 & 0.0361 & 0.515 & 48.5\\
+harm\_future\_gen & 0.0679 & 0.0383 & 0.565 & 43.5\\
+harm\_personally & 0.0647 & 0.0393 & 0.607 & 39.3\\
+harm\_plants\_animals & 0.0698 & 0.0390 & 0.558 & 44.2\\
+harm\_US & 0.0676 & 0.0381 & 0.563 & 43.7\\
+\addlinespace
+hear\_GW\_media & 0.0607 & 0.0545 & 0.899 & 10.1\\
+priority & 0.1501 & 0.1053 & 0.702 & 29.8\\
+priority\_cleanenergy & 0.1132 & 0.0555 & 0.490 & 51.0\\
+reduce\_tax & 0.1131 & 0.1042 & 0.921 & 7.9\\
+reg\_CO2\_pollutant & 0.1029 & 0.1137 & 1.105 & -10.5\\
+\addlinespace
+sci\_consensus & 0.1613 & 0.0780 & 0.484 & 51.6\\
+teach\_gw & 0.1148 & 0.0735 & 0.640 & 36.0\\
+transition\_economy & 0.1289 & 0.1091 & 0.846 & 15.4\\
+when\_harm\_US & 0.1493 & 0.0968 & 0.648 & 35.2\\
+worry & 0.1182 & 0.0854 & 0.722 & 27.8\\
+\addlinespace
+\textbf{Mean} & \textbf{0.1021} & \textbf{0.0724} & \textbf{0.706} & \textbf{29.4}\\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[para]
+\item \textit{Note: } 
+\item Variance ratio = LLM variance / Human variance. Values below 1 indicate LLM predictions are more compressed than human responses. Compression percentage = (1 - variance ratio) $\times$ 100.
+\end{tablenotes}
+\end{threeparttable}
+\end{table}

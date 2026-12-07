@@ -1,0 +1,28 @@
+\begin{table}[!h]
+\centering
+\caption{\label{tab:tab:saturation}Saturation Analysis: Gender and Race Effects by Number of Persona Variables}
+\centering
+\fontsize{10}{12}\selectfont
+\begin{threeparttable}
+\begin{tabular}[t]{clrrr}
+\toprule
+\multicolumn{2}{c}{ } & \multicolumn{2}{c}{Effect Size} & \multicolumn{1}{c}{ } \\
+\cmidrule(l{3pt}r{3pt}){3-4}
+N Variables & Variables Included & Gender & Race & N\\
+\midrule
+7 & All & -0.115 & 0.156 & 113,373\\
+6 & All except political & -0.135 & -0.02 & 59,342\\
+5 & All except political, region & -0.129 & -0.01 & 59,176\\
+4 & All except political, region, education & -0.118 & 0.003 & 59,147\\
+3 & Gender, income, age & -0.130 & --- & 59,776\\
+\addlinespace
+2 & Gender, income & -0.143 & --- & 59,692\\
+1 & Single variable only & 0.135 & -0.076 & 11,900 /  11,537\\
+\bottomrule
+\end{tabular}
+\begin{tablenotes}[para]
+\item \textit{Note: } 
+\item Gender effect: Female $-$ Male. Race effect: Black $-$ White. Race effect not estimable at levels 2-3 because race was not included in the persona. Positive values indicate greater LLM overestimation for the first group. Level 7 uses full-persona data (N = 113,642). Levels 2-6 use saturation test data (N $\approx$ 60,000 each). Level 1 uses single-variable test data (N shown as Gender / Race).
+\end{tablenotes}
+\end{threeparttable}
+\end{table}

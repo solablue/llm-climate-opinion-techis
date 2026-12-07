@@ -1,0 +1,16 @@
+# API Keys Configuration Template
+# Copy this file to api_keys.yaml and add your actual API keys
+# api_keys.yaml is gitignored for security
+
+# OpenAI API Configuration
+openai:
+  api_key: "sk-your-openai-api-key-here"
+
+# Ollama Configuration (Local models)
+# No API key needed - runs locally
+ollama:
+  base_url: "http://localhost:11434"  # Default Ollama URL
+
+# Notes:
+# - Get OpenAI API key from: https://platform.openai.com/api-keys
+# - Install Ollama from: https://ollama.ai/

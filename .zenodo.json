@@ -1,0 +1,14 @@
+{
+  "title": "Code and model responses for \"How Large Language Models Misrepresent American Climate Opinions\"",
+  "upload_type": "software",
+  "description": "Code, large language model responses, and analysis scripts for Kim, Wang, Janssen, and Anderies, \"How Large Language Models Misrepresent American Climate Opinions,\" Technology in Society (forthcoming). The code is released under the MIT License; the model responses, tables, and figures under CC BY 4.0. The Climate Change in the American Mind survey data are not included; the README explains how to obtain them and restore the survey columns.",
+  "creators": [
+    {"name": "Kim, Sola", "affiliation": "Arizona State University; Institute for Advanced Study", "orcid": "0000-0002-2293-9348"},
+    {"name": "Wang, Jieshu", "affiliation": "Stony Brook University", "orcid": "0000-0001-7725-9545"},
+    {"name": "Janssen, Marco A.", "affiliation": "Arizona State University", "orcid": "0000-0002-1240-9052"},
+    {"name": "Anderies, John M.", "affiliation": "Arizona State University", "orcid": "0000-0002-0138-8655"}
+  ],
+  "license": "cc-by-4.0",
+  "keywords": ["Large language models", "Climate opinion", "Algorithmic bias", "Intersectionality"],
+  "access_right": "open"
+}

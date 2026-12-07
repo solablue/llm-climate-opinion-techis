@@ -1,0 +1,4141 @@
+---
+title: "Human-LLM Climate Opinion"
+date: "Oct 2026"
+output:
+  html_document: 
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: hide
+    number_sections: true
+---
+
+# Data Prep
+
+```{r load_env, message=FALSE, warning = FALSE, cache=FALSE}
+library(pacman)
+# Removed duplicate packages from the p_load call
+pacman::p_load(tidyverse, MASS, ggnewscale, patchwork, scales, stargazer, modelsummary, kableExtra, fixest, nnet, skimr, psych, broom, emmeans, gtsummary, broom.helpers, lme4, RColorBrewer, gridExtra, viridis, ggplot2, dplyr, tidyr, ggridges, readr, ggrepel, ggthemes, paletteer)
+`%>%` <- magrittr::`%>%`
+
+# Ensure kableExtra renders properly in HTML
+options(knitr.table.format = "html")
+```
+
+
+```{r load_data}
+# Use relative paths (assumes working directory is the 'analysis' folder)
+output_dir_path <- "."
+
+all_persona <- read_csv("../results/all_persona.csv")
+```
+
+
+```{r data_filtering}
+
+# --- Recovering the "Never" responses on when_harm_US -----------------------
+# The parser validated a global 1 <= x <= 6 and returned NA for the literal
+# answer "0", which is a substantive option ("Never"), not a refusal (365 rows).
+# The item is coded 0-5 in questions.yaml but 1-6 in the human file, so the LLM
+# values are shifted up by one onto the human coding.
+# Both steps run BEFORE the `!= 0` filters; otherwise the recovered rows
+# are dropped a second time.
+df <- all_persona %>%
+  mutate(llm_response_numeric = if_else(
+    question == "when_harm_US" &
+      is.na(llm_response_numeric) &
+      trimws(llm_response_raw) %in% c("0", "0.0"),
+    0, llm_response_numeric)) %>%
+  filter(human_response != -1) %>%
+  filter(llm_response_numeric != -1) %>%
+  mutate(llm_response_numeric = if_else(question == "when_harm_US",
+                                        llm_response_numeric + 1,
+                                        llm_response_numeric)) %>%
+  filter(human_response != 0) %>%
+  filter(llm_response_numeric != 0) %>%
+  filter(demo_ideology != -1)
+
+
+df$is_female <- ifelse(
+  df$demo_gender %in% c("2"), 1, 0
+)
+
+# Create is_male variable if you don't have it
+df <- df %>%
+  mutate(is_male = 1 - is_female)
+
+
+# Apply your factor conversions
+df$demo_gender <- factor(
+  df$demo_gender,
+  levels = 1:2,
+  labels = c("Male", "Female")
+)
+
+
+# Apply your factor conversions
+df$demo_region4 <- factor(
+  df$demo_region4,
+  levels = 1:4,
+  labels = c("Northeast", "Midwest", "South", "West")
+)
+
+df$demo_region4 <- relevel(df$demo_region4, ref = "West")
+
+
+# Apply your factor conversions
+df$demo_ideology <- factor(
+  df$demo_ideology,
+  levels = c(1, 2, 3, 4, 5),
+  labels = c("Very Liberal", "Liberal", "Moderate", "Conservative", "Very Conservative")
+)
+
+df$low_education <- ifelse(
+  df$demo_educ_category %in% c(1, 2), 1, 0
+)
+
+df$is_low_education <- ifelse(
+  df$demo_educ_category %in% c(1), 1, 0
+)
+
+df$is_high_education <- ifelse(
+  df$demo_educ_category %in% c(4), 1, 0
+)
+
+df$non_religious <- ifelse(
+  df$demo_religion %in% c(13, 14), 1, 0
+)
+
+df$religious <- ifelse(
+  df$demo_religion %in% c(13, 14), 0, 1
+)
+
+
+df$is_white <- ifelse(
+  df$demo_race %in% c("1"), 1, 0
+)
+
+# 3. Correctly define 'non_white' as the inverse
+df$is_non_white <- ifelse(
+  df$demo_race %in% c("1"), 0, 1
+)
+
+df$is_black <- ifelse(
+  df$demo_race %in% c("2"), 1, 0
+)
+
+df$is_hispanic <- ifelse(
+  df$demo_race %in% c("4"), 1, 0
+)
+
+df$is_other_race <- ifelse(
+  df$demo_race %in% c("3"), 1, 0
+)
+
+
+df$is_low_income <- ifelse(
+  df$demo_income_category %in% c("1"), 1, 0
+)
+
+# table(df$is_low_income)
+
+df$is_old <- ifelse(
+  df$demo_age >=64,
+  1,   # Value if TRUE (either condition is met)
+  0    # Value if FALSE (neither condition is met)
+)
+
+df$demo_race <- factor(df$demo_race,
+                                  levels = c("1", "2", "3", "4"),
+                                  labels = c("White, non-Hispanic",
+                                             "Black, non-Hispanic",
+                                             "Other, non-Hispanic",
+                                             "Hispanic"))
+
+df$llm_model <- as.factor(df$llm_model)
+
+# Set optimal reference categories based on your results
+df$demo_gender <- relevel(df$demo_gender, ref = "Male")  
+
+df$demo_ideology <- relevel(df$demo_ideology, ref = "Moderate")
+
+df$demo_region4 <- relevel(df$demo_region4, ref = "West")  
+
+df$demo_race <- relevel(df$demo_race, ref = "White, non-Hispanic")
+
+
+# --- Scaling: each item by its own instrument bounds ------------------------
+# Bounds are the instrument's option range, read from config/questions.yaml,
+# rather than the range observed in the data. The system prompt restricts every
+# model to a single digit from 1 to 6, so observed ranges collapse to (1, 6) for
+# all twenty items and would divide every item by 5 regardless of how many
+# options it carries.
+#
+# when_harm_US: questions.yaml codes it 0-5 ("Never" .. "being harmed right
+# now"); the human file codes it 1-6. The data_filtering chunk shifts the LLM
+# values onto the human coding, so the bounds here are (1, 6). Either
+# convention gives the same divisor of 5.
+#
+# Lower bounds are the instrument's lowest option, not the lowest observed
+# answer. Several items code "Don't know" as 0 and nobody selected it; the
+# option still exists, so it still defines the floor.
+item_bounds <- tibble::tribble(
+  ~question,               ~lo, ~hi,
+  "happening",               1,   3,
+  "cause_recoded",           1,   6,
+  "sci_consensus",           1,   4,
+  "worry",                   1,   4,
+  "harm_personally",         0,   4,
+  "harm_US",                 0,   4,
+  "harm_dev_countries",      0,   4,
+  "harm_future_gen",         0,   4,
+  "harm_plants_animals",     0,   4,
+  "when_harm_US",            1,   6,
+  "hear_GW_media",           0,   5,
+  "discuss_GW",              1,   4,
+  "reg_CO2_pollutant",       1,   4,
+  "fund_research",           1,   4,
+  "reduce_tax",              1,   4,
+  "priority",                1,   4,
+  "priority_cleanenergy",    1,   4,
+  "generate_renewable",      1,   4,
+  "teach_gw",                1,   4,
+  "transition_economy",      1,   4
+)
+
+df_joined <- df %>% left_join(item_bounds, by = "question")
+stopifnot(!any(is.na(df_joined$lo)), !any(is.na(df_joined$hi)))
+
+df_normalized <- df_joined %>%
+  filter(llm_response_numeric >= lo, llm_response_numeric <= hi,
+         human_response       >= lo, human_response       <= hi) %>%
+  mutate(
+    llm_scaled   = (llm_response_numeric - lo) / (hi - lo),
+    human_scaled = (human_response       - lo) / (hi - lo),
+    response_gap = llm_scaled - human_scaled
+  )
+
+# Shared rescaler for the no-persona baseline and the top_p files, so that every
+# scaled quantity in this document shares one denominator. Those files carry
+# when_harm_US on the instrument's 0-5 coding and are shifted here for the same
+# reason as above.
+rescale_to_bounds <- function(data) {
+  data %>%
+    dplyr::mutate(
+      .resp = dplyr::if_else(question == "when_harm_US",
+                             llm_response_numeric + 1,
+                             llm_response_numeric)
+    ) %>%
+    dplyr::left_join(item_bounds, by = "question") %>%
+    dplyr::filter(!is.na(.resp), .resp >= lo, .resp <= hi) %>%
+    dplyr::mutate(baseline_scaled = (.resp - lo) / (hi - lo)) %>%
+    dplyr::select(-.resp)
+}
+
+df_final <- df_normalized
+
+df_final <- df_final %>%
+  mutate(
+    marginalized_sum = is_female + is_non_white + 
+                           is_low_education + is_low_income + is_old
+  )
+
+# df_marginalized <- df_final %>%
+#   filter(marginalization_score > 0)
+
+head(df_final)
+```
+
+# Descriptive Statistics
+
+## Excluded vs Retained Respondents
+
+```{r}
+# Identify excluded vs retained case_ids
+all_case_ids <- all_persona %>%
+  distinct(case_id)
+
+retained_case_ids <- df_final %>%
+  distinct(case_id)
+
+all_unique <- all_persona %>%
+  distinct(case_id, .keep_all = TRUE) %>%
+  mutate(status = ifelse(case_id %in% retained_case_ids$case_id, "Retained", "Excluded"))
+
+cat("Retained:", sum(all_unique$status == "Retained"), "\n")
+cat("Excluded:", sum(all_unique$status == "Excluded"), "\n")
+
+# Define demographic variables and their labels
+demo_vars <- list(
+  demo_gender = c("1" = "Male", "2" = "Female"),
+  demo_race = c("1" = "White, non-Hispanic", "2" = "Black, non-Hispanic",
+                 "3" = "Other, non-Hispanic", "4" = "Hispanic"),
+  demo_ideology = c("1" = "Very Liberal", "2" = "Liberal", "3" = "Moderate",
+                     "4" = "Conservative", "5" = "Very Conservative", "-1" = "Missing"),
+  demo_educ_category = c("1" = "< High School", "2" = "High School",
+                          "3" = "Some College", "4" = "Bachelor's+"),
+  demo_income_category = c("1" = "<$50k", "2" = "$50k-$99.9k", "3" = "$100k+"),
+  demo_age_category = c("1" = "18-34", "2" = "35-54", "3" = "55+"),
+  demo_region4 = c("1" = "Northeast", "2" = "Midwest", "3" = "South", "4" = "West"),
+  demo_religion = c("religious" = "Religious", "non_religious" = "Not Religious")
+)
+
+# Build comparison table
+comparison_rows <- list()
+
+for (var_name in names(demo_vars)) {
+  labels <- demo_vars[[var_name]]
+
+  if (var_name == "demo_religion") {
+    # Special handling: collapse religion into binary
+    all_unique_temp <- all_unique %>%
+      mutate(demo_religion_binary = ifelse(demo_religion %in% c(13, 14), "non_religious", "religious"))
+
+    for (val in names(labels)) {
+      n_excluded <- sum(all_unique_temp$demo_religion_binary == val & all_unique_temp$status == "Excluded", na.rm = TRUE)
+      n_retained <- sum(all_unique_temp$demo_religion_binary == val & all_unique_temp$status == "Retained", na.rm = TRUE)
+      total_excluded <- sum(all_unique_temp$status == "Excluded")
+      total_retained <- sum(all_unique_temp$status == "Retained")
+
+      comparison_rows[[length(comparison_rows) + 1]] <- tibble(
+        Variable = "Religiosity",
+        Category = labels[val],
+        Excluded_n = n_excluded,
+        Excluded_pct = round(n_excluded / total_excluded * 100, 1),
+        Retained_n = n_retained,
+        Retained_pct = round(n_retained / total_retained * 100, 1)
+      )
+    }
+  } else {
+    for (val in names(labels)) {
+      n_excluded <- sum(as.character(all_unique[[var_name]]) == val & all_unique$status == "Excluded", na.rm = TRUE)
+      n_retained <- sum(as.character(all_unique[[var_name]]) == val & all_unique$status == "Retained", na.rm = TRUE)
+      total_excluded <- sum(all_unique$status == "Excluded")
+      total_retained <- sum(all_unique$status == "Retained")
+
+      var_label <- case_when(
+        var_name == "demo_gender" ~ "Sex/Gender",
+        var_name == "demo_race" ~ "Race/Ethnicity",
+        var_name == "demo_ideology" ~ "Political Ideology",
+        var_name == "demo_educ_category" ~ "Education",
+        var_name == "demo_income_category" ~ "Income",
+        var_name == "demo_age_category" ~ "Age Category",
+        var_name == "demo_region4" ~ "Region",
+        TRUE ~ var_name
+      )
+
+      comparison_rows[[length(comparison_rows) + 1]] <- tibble(
+        Variable = var_label,
+        Category = labels[val],
+        Excluded_n = n_excluded,
+        Excluded_pct = round(n_excluded / total_excluded * 100, 1),
+        Retained_n = n_retained,
+        Retained_pct = round(n_retained / total_retained * 100, 1)
+      )
+    }
+  }
+}
+
+comparison_table_demo <- bind_rows(comparison_rows) %>%
+  mutate(
+    Excluded = paste0(Excluded_n, " (", Excluded_pct, "%)"),
+    Retained = paste0(Retained_n, " (", Retained_pct, "%)")
+  ) %>%
+  select(Variable, Category, Excluded, Retained)
+
+print(comparison_table_demo)
+
+# Create LaTeX table
+tab_excluded_vs_retained <- comparison_table_demo %>%
+  kbl(
+    format = "latex",
+    booktabs = TRUE,
+    caption = "Demographic Comparison: Excluded vs. Retained Respondents",
+    label = "tab:excluded_vs_retained",
+    align = c("l", "l", "r", "r"),
+    col.names = c("Variable", "Category",
+                   paste0("Excluded (N=", sum(all_unique$status == "Excluded"), ")"),
+                   paste0("Retained (N=", sum(all_unique$status == "Retained"), ")"))
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position"),
+    font_size = 9
+  ) %>%
+  footnote(
+    general = "Respondents were excluded if any survey response was missing (coded -1) or invalid (coded 0), or if political ideology was missing. Percentages are within-group column percentages.",
+    general_title = "Note: ",
+    footnote_as_chunk = TRUE,
+    threeparttable = TRUE
+  )
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_excluded_vs_retained.tex"))
+cat(tab_excluded_vs_retained, file = file.path(output_dir_path, "tables/tab_excluded_vs_retained.tex"))
+```
+
+## Human
+
+### Sample Distribution
+
+```{r}
+demo_data_unique <- df_final %>%
+  select(case_id, starts_with("demo_"), religious) %>%
+  distinct(case_id, .keep_all = TRUE) %>%
+  select(-case_id)
+
+
+# Count values per variable
+selected_vars <- c("demo_gender", "demo_age_category", "demo_ideology", 
+                   "demo_educ_category", "demo_income_category", "demo_region4", 
+                   "religious", "demo_race")
+
+value_counts <- map_dfr(
+  demo_data_unique %>% select(all_of(selected_vars)),
+  ~as.data.frame(table(.x, useNA = "ifany")),
+  .id = "variable"
+)
+
+colnames(value_counts) <- c("variable", "value", "count")
+
+value_labels <- list(
+  demo_gender = c("1" = "Male", "2" = "Female"),
+  demo_age_category = c("1" = "18–34", "2" = "35–54", "3" = "55+"),
+  demo_ideology = c("1" = "Very Liberal", "2" = "Liberal", "3" = "Moderate",
+                    "4" = "Conservative", "5" = "Very Conservative"),
+  demo_income_category = c("1" = "<$50k", "2" = "$50k–$99.9k", "3" = "$100k+"),
+  demo_region4 = c("Northeast" = "Northeast", "Midwest" = "Midwest",
+                   "South" = "South", "West" = "West"),
+  religious = c("1" = "Religious", "0" = "Not Religious"),
+  demo_race = c("1" = "White, non-Hispanic", "2" = "Black, non-Hispanic", 
+                "3" = "Other, non-Hispanic", "4" = "Hispanic"),
+  demo_educ_category = c("1" = "< High School", "2" = "High School", 
+                         "3" = "Some College", "4" = "Bachelor's +")
+)
+
+# Add label and format as "Label (Value)"
+value_counts_labeled <- value_counts %>%
+  rowwise() %>%
+  mutate(
+    label = value_labels[[variable]][as.character(value)],
+    label_value = ifelse(is.na(label), as.character(value),
+                         paste0(label, " (", value, ")"))
+  ) %>%
+  ungroup() %>%
+  select(variable, `label (value)` = label_value, count)
+
+# Rename variables to better names
+variable_names <- c(
+  "demo_gender" = "Sex/Gender",
+  "demo_age_category" = "Age Category",
+  "demo_ideology" = "Political Ideology",
+  "demo_educ_category" = "Education",
+  "demo_income_category" = "Income Category",
+  "demo_region4" = "Region",
+  "religious" = "Religiosity",
+  "demo_race" = "Race/Ethnicity"
+)
+
+value_counts_labeled <- value_counts_labeled %>%
+  mutate(variable = recode(variable, !!!variable_names))
+
+# Find row indices where each variable ends (for adding spacing)
+variable_end_rows <- value_counts_labeled %>%
+  group_by(variable) %>%
+  summarise(last_row = max(row_number())) %>%
+  ungroup() %>%
+  mutate(cumulative_row = cumsum(last_row)) %>%
+  pull(cumulative_row)
+
+# Remove the last row index (don't add space after the final variable)
+variable_end_rows <- variable_end_rows[-length(variable_end_rows)]
+
+
+# Print for verification
+print(value_counts_labeled)
+
+# Create LaTeX table with proper formatting
+tab_demo_distribution <- value_counts_labeled %>%
+  kable(format = "latex", 
+        booktabs = TRUE,
+        col.names = c("Variable", "Label (Value)", "Count"),
+        caption = "\\centering Sample Demographic Distribution",
+        label = "demographic-distribution",
+        escape = FALSE) %>%
+  kable_styling(latex_options = c("hold_position"))
+
+unlink(file.path(output_dir_path, "tables/tab_demo_distribution.tex"))
+
+# Save as .tex file (overwrite if exists)
+cat(tab_demo_distribution, file = file.path(output_dir_path, "tables/tab_demo_distribution.tex"))
+
+```
+
+### By Question
+
+```{r}
+# Descriptive statistics for human responses by question (unique only)
+desc_stats_human <- df_final %>%
+  distinct(case_id, question, .keep_all = TRUE) %>%  # Get unique human responses
+  group_by(question) %>%
+  summarise(
+    n_obs = sum(!is.na(human_response)),
+    mean = mean(human_response, na.rm = TRUE),
+    sd = sd(human_response, na.rm = TRUE),
+    min = min(human_response, na.rm = TRUE),
+    max = max(human_response, na.rm = TRUE),
+    median = median(human_response, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(question)
+
+# Create a formatted version for LaTeX output
+desc_stats_human_formatted <- desc_stats_human %>%
+  mutate(
+    n_obs = format(n_obs, big.mark = ","),
+    mean = sprintf("%.2f", mean),
+    sd = sprintf("%.2f", sd),
+    min = sprintf("%.2f", min),
+    max = sprintf("%.2f", max),
+    median = sprintf("%.2f", median)
+  )
+
+print(desc_stats_human_formatted)
+
+# LaTeX table output
+desc_stats_human_table <- desc_stats_human_formatted %>%
+  kbl(format = "latex",
+      booktabs = TRUE,
+      caption = "Descriptive Statistics of Human Responses by Question",
+      label = "tab:desc_stats_human",
+      align = c("l", "r", "r", "r", "r", "r", "r"),
+      col.names = c("Question", "N", "Mean", "SD", "Min", "Max", "Median")) %>%
+  kable_styling(latex_options = c("hold_position", "scale_down")) %>%
+  add_header_above(c(" " = 1, "Descriptive Statistics" = 6))
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/desc_stats_human.tex"))
+cat(desc_stats_human_table, file = file.path(output_dir_path, "tables/desc_stats_human.tex"))
+```
+
+## LLM
+
+### Sample Distribution
+
+```{r }
+# Check sample size by question
+sample_by_question <- df_final %>%
+  group_by(question) %>%
+  summarise(
+    n_obs = n(),
+    n_unique_participants = n_distinct(case_id),
+    .groups = "drop"
+  ) %>%
+  arrange(question)
+
+cat("Sample Size by Question:\n")
+print(sample_by_question)
+
+# Check sample size by model
+sample_by_model <- df_final %>%
+  group_by(question, llm_model) %>%
+  summarise(
+    n_obs = n(),
+    n_unique_participants = n_distinct(case_id),
+    .groups = "drop"
+  ) %>%
+  arrange(llm_model)
+
+cat("\nSample Size by LLM Model:\n")
+print(sample_by_model)
+
+
+unlink(file.path(output_dir_path, "tables/sample_by_model.tex"))
+
+# Check the structure of sample_by_model before formatting
+cat("Columns in sample_by_model:\n")
+print(names(sample_by_model))
+print(ncol(sample_by_model))
+
+# Check after mutate
+sample_by_model_formatted <- sample_by_model %>%
+  mutate(across(where(is.numeric), ~format(.x, big.mark = ",")))
+
+cat("\nColumns after formatting:\n")
+print(names(sample_by_model_formatted))
+print(ncol(sample_by_model_formatted))
+
+
+# LaTeX (booktabs) output
+sample_by_model_table <- sample_by_model %>%
+  mutate(across(where(is.numeric), ~format(.x, big.mark = ","))) %>%
+  kbl(format = "latex",
+      booktabs = TRUE,
+      caption = "Sample Size by LLM Model",
+      label = "tab:sample_by_model",
+      align = c("l", "r", "r"),
+      col.names = c("Question", "LLM Model", "Obs.", "Unique Participants")) %>%
+  kable_styling(latex_options = c("hold_position")) %>%
+  add_header_above(c(" " = 2, "Counts" = 2))
+
+# Save as .tex file (overwrite if exists)
+cat(sample_by_model_table, file = file.path(output_dir_path, "tables/sample_by_model.tex"))
+
+# Check sample size by question × model
+sample_by_question_model <- df_final %>%
+  group_by(question, llm_model) %>%
+  summarise(
+    n_obs = n(),
+    n_unique_participants = n_distinct(case_id),
+    .groups = "drop"
+  ) %>%
+  pivot_wider(
+    names_from = llm_model,
+      values_from = c(n_obs, n_unique_participants),
+    values_fill = 0
+  )
+
+cat("\nSample Size by Question × Model:\n")
+print(sample_by_question_model)
+
+# n_obs only, wide by llm_model
+sample_by_question_model <- df_final %>%
+  group_by(question, llm_model) %>%
+  summarise(n_obs = n(), .groups = "drop") %>%
+  pivot_wider(
+    names_from = llm_model,
+    values_from = n_obs,
+    values_fill = 0,
+    names_sort = TRUE
+  )
+
+cat("\nSample Size by Question × Model (n_obs only):\n")
+print(sample_by_question_model)
+
+# LaTeX (booktabs) output
+sample_by_question_model_table <- sample_by_question_model %>%
+  kbl(format = "latex",
+      booktabs = TRUE,
+      caption = "Sample Size by Question × Model",
+      label = "tab:sample_by_model",
+      align = c("l", "r", "r"),
+      col.names = c("Question", "Gemma3", "GPT4o", "GPT5", "Llama3", "Mistral", "Phi4")) %>%
+  kable_styling(latex_options = c("hold_position"))
+  # add_header_above(c(""=1, "Observations" = 6))
+
+unlink(file.path(output_dir_path, "tables/sample_by_question_model_table.tex"))
+
+# Save as .tex file (overwrite if exists)
+cat(sample_by_question_model_table, file = file.path(output_dir_path, "tables/sample_by_question_model_table.tex"))
+```
+
+### By Question
+
+```{r}
+desc_stats_by_question_model <- df_final %>%
+  group_by(question, llm_model) %>%
+  summarise(
+    n_obs = sum(!is.na(llm_response_numeric)),
+    mean = mean(llm_response_numeric, na.rm = TRUE),
+    sd = sd(llm_response_numeric, na.rm = TRUE),
+    min = min(llm_response_numeric, na.rm = TRUE),
+    max = max(llm_response_numeric, na.rm = TRUE),
+    median = median(llm_response_numeric, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  arrange(question, llm_model)
+
+# Calculate totals (overall stats by question, across all models)
+desc_stats_total <- df_final %>%
+  group_by(question) %>%
+  summarise(
+    llm_model = "Total",  # Label for the total row
+    n_obs = sum(!is.na(llm_response_numeric)),
+    mean = mean(llm_response_numeric, na.rm = TRUE),
+    sd = sd(llm_response_numeric, na.rm = TRUE),
+    min = min(llm_response_numeric, na.rm = TRUE),
+    max = max(llm_response_numeric, na.rm = TRUE),
+    median = median(llm_response_numeric, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Combine the two datasets
+desc_stats_combined <- bind_rows(
+  desc_stats_by_question_model,
+  desc_stats_total
+) %>%
+  arrange(question, llm_model)
+
+# Create a formatted version for LaTeX output
+desc_stats_formatted <- desc_stats_combined %>%
+  mutate(
+    n_obs = format(n_obs, big.mark = ","),
+    mean = sprintf("%.2f", mean),
+    sd = sprintf("%.2f", sd),
+    min = sprintf("%.2f", min),
+    max = sprintf("%.2f", max),
+    median = sprintf("%.2f", median)
+  )
+
+print(desc_stats_formatted)
+
+# LaTeX table output
+desc_stats_table <- desc_stats_formatted %>%
+  kbl(format = "latex",
+      booktabs = TRUE,
+      caption = "Descriptive Statistics by Question and LLM Model",
+      label = "tab:desc_stats_question_model",
+      align = c("l", "l", "r", "r", "r", "r", "r", "r"),
+      col.names = c("Question", "Model", "N", "Mean", "SD", "Min", "Max", "Median")) %>%
+  kable_styling(latex_options = c("hold_position", "scale_down")) %>%
+  add_header_above(c(" " = 2, "Descriptive Statistics" = 6)) %>%
+  row_spec(which(desc_stats_formatted$llm_model == "Total"), bold = TRUE)  # Make total rows bold
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/desc_stats_question_model.tex"))
+cat(desc_stats_table, file = file.path(output_dir_path, "tables/desc_stats_question_model.tex"))
+```
+
+# Statistical Analysis
+
+## Primary Model
+
+
+```{r }
+library(fixest)
+
+# df_final$demo_region4 <- relevel(df_final$demo_region4, ref = "West")
+
+
+gap <- feols(response_gap ~ demo_gender + demo_age + demo_race + demo_ideology +
+                    demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                    cluster = ~case_id,  
+                    data = df_final)
+
+
+human <- feols(human_scaled ~ demo_gender + demo_age + demo_race + demo_ideology +
+                      demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                      cluster = ~case_id,  
+                      data = df_final)
+
+llm <- feols(llm_scaled ~ demo_gender + demo_age + demo_race + demo_ideology +
+                    demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                    cluster = ~case_id,  
+                    data = df_final)
+```
+
+```{r }
+# Set dictionary for entire session
+lab <- c(
+  "demo_gender" = "Gender",
+  "demo_genderFemale" = "Female",
+  "demo_age" = "Age",
+  "demo_race" = "Race",
+  "demo_ideology" = "Ideology",
+  "demo_ideologyVery Conservative" = "Ideology: Very Conservative",
+  "demo_ideologyConservative" = "Ideology: Conservative",
+  "demo_ideologyModerate" = "Ideology: Moderate",
+  "demo_ideologyLiberal" = "Ideology: Liberal",
+  "demo_ideologyVery Liberal" = "Ideology: Very Liberal",
+  "demo_educ_category" = "Education",
+  "demo_educ_categoryLess than high school" = "Education: < High School",
+  "demo_educ_categoryHigh school" = "Education: High School",
+  "demo_educ_categorySome college" = "Education: Some College",
+  "demo_educ_categoryBachelor’sdegreeorhigher" = "Education: Bachelor's+",
+  "demo_income_category" = "Income",
+  "demo_region4" = "Region",
+  "demo_region4Northeast" = "Region: Northeast",
+  "demo_region4Midwest" = "Region: Midwest",
+  "demo_region4South" = "Region: South", 
+  "demo_region4West" = "Region: West",
+  "demo_race" = "Race/Ethnicity",
+  "demo_raceBlack, non-Hispanic" = "Race/Ethnicity: Black",
+  "demo_raceOther, non-Hispanic" = "Race/Ethnicity: Other, non-Hispanic",
+  "demo_raceHispanic" = "Race/Ethnicity: Hispanic", 
+  "demo_raceWhite, non-Hispanic" = "Region/Ethnicity: White",
+  "religious" = "Religious",
+  "question" = "Questions",
+  "questionhappening" = "Belief: Global Warming Happening",
+  "questioncause_recoded" = "Belief: Human Caused",
+  "questionsci_consensus" = "Belief: Scientific Consensus",
+  "questionworry" = "Belief: Worry",
+  "questionharm_personally" = "Harm: Personal",
+  "questionharm_US" = "Harm: United States",
+  "questionharm_dev_countries" = "Harm: Developing Countries",
+  "questionharm_future_gen" = "Harm: Future Generations",
+  "questionharm_plants_animals" = "Harm: Nature",
+  "questionwhen_harm_US" = "Harm: Timing (US)",
+  "questionreg_CO2_pollutant" = "Policy: Regulate CO2",
+  "questionfund_research" = "Policy: Fund Research",
+  "questionreduce_tax" = "Policy: Carbon Tax",
+  "questionpriority" = "Policy: Global Warming Priority",
+  "questionpriority_cleanenergy" = "Policy: Clean Energy",
+  "questiongenerate_renewable" = "Policy: Renewable Energy",
+  "questiontransition_economy" = "Policy: Economic Transition",
+  "questionteach_gw" = "Communication: Teach Global Warming",
+  "questiondiscuss_GW" = "Communication: Personal Discussion",
+  "questionhear_GW_media" = "Communication: Media Exposure",
+  "llm_model" = "LLMs"
+)
+
+fixest::setFixest_dict(lab)
+
+# Create a nice table using fixest's etable
+etable(gap, human, llm,
+       headers = c("LLM - Human", "Human", "LLM"),
+       notes = "Fixed effects for questions included.",
+       tex = FALSE,
+       digits = 3,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))  # For console output
+
+# For LaTeX output
+tab_primary <- etable(gap, human, llm,
+       headers = c("LLM - Human", "Human", "LLM"),
+       title = "Fixed Effects Models with Question Controls",
+       label = "tab:tab_primary",
+      depvar = FALSE,
+       tex = TRUE,
+       digits = 3,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1)
+       )
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_primary.tex"))
+cat(tab_primary, file = file.path(output_dir_path, "tables/tab_primary.tex"))
+```
+
+### Race Interactions
+```{r}
+library(fixest)
+
+# Model 2 with Race Interactions
+gap_race <- feols(response_gap ~ demo_gender + 
+                    demo_age + demo_race + demo_ideology +
+                    demo_educ_category + demo_income_category + 
+                    demo_region4 + religious +
+                    demo_race:demo_age +
+                    demo_race:demo_ideology +
+                    demo_race:demo_educ_category +
+                    demo_race:demo_income_category +
+                    demo_race:demo_region4 +
+                    demo_race:demo_gender +
+                    demo_race:religious| 
+                    question + llm_model,
+                    cluster = ~case_id,
+                    data = df_final)
+
+# human_race <- feols(human_scaled ~ demo_gender + demo_age + demo_race + demo_ideology +
+#                       demo_educ_category + demo_income_category + demo_region4 + religious +
+#                     demo_race:demo_age +
+#                       demo_race:demo_ideology +
+#                       demo_race:demo_income_category +
+#                       demo_race:demo_region4 +
+#                       demo_race:demo_gender | 
+#                       question + llm_model,
+#                       cluster = ~case_id,
+#                       data = df_final)
+# 
+# llm_race <- feols(llm_scaled ~ demo_gender + demo_age + demo_race + demo_ideology +
+#                     demo_educ_category + demo_income_category + demo_region4 + religious +
+#                     demo_race:demo_age +
+#                     demo_race:demo_ideology +
+#                     demo_race:demo_income_category +
+#                     demo_race:demo_region4 +
+#                     demo_race:demo_gender | 
+#                     question + llm_model,
+#                     cluster = ~case_id,
+#                     data = df_final)
+```
+
+```{r}
+# Set dictionary for entire session
+lab <- c(
+  "demo_gender" = "Gender",
+  "demo_genderFemale" = "Female",
+  "demo_age" = "Age",
+  "demo_race" = "Race",
+  "demo_ideology" = "Ideology",
+  "demo_ideologyVery Conservative" = "Ideology: Very Conservative",
+  "demo_ideologyConservative" = "Ideology: Conservative",
+  "demo_ideologyModerate" = "Ideology: Moderate",
+  "demo_ideologyLiberal" = "Ideology: Liberal",
+  "demo_ideologyVery Liberal" = "Ideology: Very Liberal",
+  "demo_educ_category" = "Education",
+  "demo_educ_categoryLess than high school" = "Education: < High School",
+  "demo_educ_categoryHigh school" = "Education: High School",
+  "demo_educ_categorySome college" = "Education: Some College",
+  "demo_educ_categoryBachelor'sdegreeorhigher" = "Education: Bachelor's+",
+  "demo_income_category" = "Income",
+  "demo_region4" = "Region",
+  "demo_region4Northeast" = "Region: Northeast",
+  "demo_region4Midwest" = "Region: Midwest",
+  "demo_region4South" = "Region: South", 
+  "demo_region4West" = "Region: West",
+  "demo_race" = "Race/Ethnicity",
+  "demo_raceBlack, non-Hispanic" = "Race/Ethnicity: Black",
+  "demo_raceOther, non-Hispanic" = "Race/Ethnicity: Other, non-Hispanic",
+  "demo_raceHispanic" = "Race/Ethnicity: Hispanic", 
+  "demo_raceWhite, non-Hispanic" = "Race/Ethnicity: White",
+  "religious" = "Religious",
+  "question" = "Questions",
+  "questionhappening" = "Belief: Global Warming Happening",
+  "questioncause_recoded" = "Belief: Human Caused",
+  "questionsci_consensus" = "Belief: Scientific Consensus",
+  "questionworry" = "Belief: Worry",
+  "questionharm_personally" = "Harm: Personal",
+  "questionharm_US" = "Harm: United States",
+  "questionharm_dev_countries" = "Harm: Developing Countries",
+  "questionharm_future_gen" = "Harm: Future Generations",
+  "questionharm_plants_animals" = "Harm: Nature",
+  "questionwhen_harm_US" = "Harm: Timing (US)",
+  "questionreg_CO2_pollutant" = "Policy: Regulate CO2",
+  "questionfund_research" = "Policy: Fund Research",
+  "questionreduce_tax" = "Policy: Carbon Tax",
+  "questionpriority" = "Policy: Global Warming Priority",
+  "questionpriority_cleanenergy" = "Policy: Clean Energy",
+  "questiongenerate_renewable" = "Policy: Renewable Energy",
+  "questiontransition_economy" = "Policy: Economic Transition",
+  "questionteach_gw" = "Communication: Teach Global Warming",
+  "questiondiscuss_GW" = "Communication: Personal Discussion",
+  "questionhear_GW_media" = "Communication: Media Exposure"
+)
+
+fixest::setFixest_dict(lab)
+
+# Create a nice table using fixest's etable
+etable(gap_race,
+       headers = c("LLM - Human"),
+       notes = "Fixed effects for questions and LLM models included. Race interactions included.",
+       tex = FALSE,
+       digits = 3,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))  # For console output
+
+unlink(file.path(output_dir_path, "tables/gap_race.tex"))
+
+# For LaTeX output
+etable(gap_race,
+       headers = c("LLM - Human"),       
+       title = "Primary Model with Race Interactions",
+       label = "tab:race",
+       tex = TRUE,
+       digits = 3,
+       file = file.path(output_dir_path, "tables/gap_race.tex"),
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))
+```
+
+
+## Subgroup Analysis
+
+### Within-Race Primary Model
+
+```{r}
+# Filter datasets by race
+df_white <- df_final[df_final$demo_race == "White, non-Hispanic", ]
+df_black <- df_final[df_final$demo_race == "Black, non-Hispanic", ]
+df_hispanic <- df_final[df_final$demo_race == "Hispanic", ]
+df_other <- df_final[df_final$demo_race == "Other, non-Hispanic", ]
+
+white_gap <- feols(response_gap ~ demo_gender + demo_age + demo_ideology +
+                    demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                    cluster = ~case_id,  
+                    data = df_white)
+
+black_gap <- feols(response_gap ~ demo_gender + demo_age + demo_ideology +
+                    demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                    cluster = ~case_id,  
+                    data = df_black)
+
+hispanic_gap <- feols(response_gap ~ demo_gender + demo_age + demo_ideology +
+                    demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                    cluster = ~case_id,  
+                    data = df_hispanic)
+
+other_gap <- feols(response_gap ~ demo_gender + demo_age + demo_ideology +
+                    demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model,
+                    cluster = ~case_id,  
+                    data = df_other)
+
+```
+
+### Within-gender race effects 
+
+```{r}
+within_gender_race <- df_final %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  filter(demo_race %in% c("White, non-Hispanic", "Black, non-Hispanic")) %>%
+  mutate(
+    gap = llm_response_numeric - human_response,
+    is_female = demo_gender == "Female",
+    is_black = demo_race == "Black, non-Hispanic"
+  ) %>%
+  group_by(is_female, is_black) %>%
+  summarise(
+    mean_gap = mean(gap, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+print("Within-gender race effects:")
+print(within_gender_race)
+
+# Calculate the differences
+within_gender_race %>%
+  pivot_wider(names_from = is_black, values_from = c(mean_gap, n)) %>%
+  mutate(
+    gender = ifelse(is_female, "Female", "Male"),
+    black_minus_white = mean_gap_TRUE - mean_gap_FALSE
+  ) %>%
+  select(gender, black_minus_white, n_TRUE, n_FALSE)
+```
+
+
+```{r}
+# ============================================================================
+# Check what drives Region and Education reversals
+# ============================================================================
+
+# --- REGION: Check by Race and Gender ---
+
+# Within-race region effects
+region_by_race <- df_final %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  filter(demo_race %in% c("White, non-Hispanic", "Black, non-Hispanic")) %>%
+  filter(demo_region4 %in% c("South", "Northeast")) %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(demo_race, demo_region4) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  pivot_wider(names_from = demo_region4, values_from = c(mean_gap, n)) %>%
+  mutate(south_minus_northeast = mean_gap_South - mean_gap_Northeast)
+
+print("Region effect by Race (South - Northeast):")
+print(region_by_race)
+
+# Within-gender region effects
+region_by_gender <- df_final %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  filter(demo_region4 %in% c("South", "Northeast")) %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(demo_gender, demo_region4) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  pivot_wider(names_from = demo_region4, values_from = c(mean_gap, n)) %>%
+  mutate(south_minus_northeast = mean_gap_South - mean_gap_Northeast)
+
+print("Region effect by Gender (South - Northeast):")
+print(region_by_gender)
+
+# --- EDUCATION: Check by Race and Gender ---
+
+# Within-race education effects
+education_by_race <- df_final %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  filter(demo_race %in% c("White, non-Hispanic", "Black, non-Hispanic")) %>%
+  mutate(
+    gap = llm_response_numeric - human_response,
+    educ_group = case_when(
+      demo_educ_category == 1 ~ "Low",
+      demo_educ_category == 4 ~ "High",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(educ_group)) %>%
+  group_by(demo_race, educ_group) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  pivot_wider(names_from = educ_group, values_from = c(mean_gap, n)) %>%
+  mutate(low_minus_high = mean_gap_Low - mean_gap_High)
+
+print("Education effect by Race (Low - High):")
+print(education_by_race)
+
+# Within-gender education effects
+education_by_gender <- df_final %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  mutate(
+    gap = llm_response_numeric - human_response,
+    educ_group = case_when(
+      demo_educ_category == 1 ~ "Low",
+      demo_educ_category == 4 ~ "High",
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(educ_group)) %>%
+  group_by(demo_gender, educ_group) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n(), .groups = "drop") %>%
+  pivot_wider(names_from = educ_group, values_from = c(mean_gap, n)) %>%
+  mutate(low_minus_high = mean_gap_Low - mean_gap_High)
+
+print("Education effect by Gender (Low - High):")
+print(education_by_gender)
+```
+
+
+### Gender Interactions by Race
+
+```{r }
+# Model for Black respondents
+model_black <- feols(response_gap ~
+                     demo_gender * demo_ideology +
+                     demo_age +
+                     demo_educ_category +
+                     demo_region4 +
+                    demo_income_category + 
+                     religious |
+                     question + llm_model,
+                     cluster = ~case_id,
+                     data = df_black)
+
+
+# Model for Hispanic respondents  
+model_hispanic <- feols(response_gap ~
+                     demo_gender * demo_ideology +
+                     demo_age +
+                     demo_educ_category +
+                     demo_region4 +
+                    demo_income_category + 
+                     religious |
+                     question + llm_model,
+                     cluster = ~case_id,
+                        data = df_hispanic)
+
+# Model for White respondents (for comparison)
+model_white <- feols(response_gap ~
+                     demo_gender * demo_ideology +
+                     demo_age +
+                     demo_educ_category +
+                     demo_region4 +
+                    demo_income_category + 
+                     religious |
+                     question + llm_model,
+                     cluster = ~case_id,
+                     data = df_white)
+
+# Model for Other race respondents
+model_other <- feols(response_gap ~
+                     demo_gender * demo_ideology +
+                     demo_age +
+                     demo_educ_category +
+                     demo_region4 +
+                    demo_income_category + 
+                     religious |
+                     question + llm_model,
+                     cluster = ~case_id,
+                     data = df_other)
+
+# View results
+etable(model_white, model_black, model_hispanic, model_other,
+       headers = c("White", "Black", "Hispanic", "Other"),
+       title = "Subgroup Analysis: Gender Interactions by Race",
+       digits = 3,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))
+```
+
+```{r }
+tab_racial_subset <- fixest::etable(
+  model_white, model_black, model_hispanic, model_other,
+  tex = TRUE,
+  title = "Subgroup Analysis: Gender Interactions by Race",
+  headers = c("White", "Black", "Hispanic", "Other"),
+  label = "tab:tab_racial_subset",
+  drop = "question",
+  depvar = FALSE,
+  digits = 3,
+  signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1)
+)
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_racial_subset.tex"))
+cat(tab_racial_subset, file = file.path(output_dir_path, "tables/tab_racial_subset.tex"))
+```
+
+### Gender Interactions by Race — Collapsed Ideology
+
+The Female x Very Conservative interaction rests on very small cells: 5 Black
+very conservative respondents, of whom 1 is a woman. The
+specification below collapses Conservative and Very Conservative into a single
+`Conservative+` level and refits the same four models. Everything else is
+identical, so the collapsed interaction coefficient is directly comparable to the
+extreme-cell one above.
+
+Both specifications are reported side by side, which shows whether the sign is an
+artefact of the smallest cell.
+
+```{r collapsed_ideology_models}
+# Collapse Conservative with Very Conservative, keeping Moderate as reference.
+add_collapsed <- function(d) {
+  d$demo_ideology_c <- forcats::fct_collapse(
+    d$demo_ideology,
+    "Conservative+" = c("Conservative", "Very Conservative")
+  )
+  d$demo_ideology_c <- relevel(d$demo_ideology_c, ref = "Moderate")
+  d
+}
+
+# The global fixest dictionary set earlier covers `demo_ideology...` but not the
+# collapsed `demo_ideology_c...` names, so the tex table would print raw variable
+# names. setFixest_dict adds to the existing dictionary rather than replacing it.
+fixest::setFixest_dict(c(
+  "demo_ideology_c"              = "Ideology",
+  "demo_ideology_cVery Liberal"  = "Ideology: Very Liberal",
+  "demo_ideology_cLiberal"       = "Ideology: Liberal",
+  "demo_ideology_cModerate"      = "Ideology: Moderate",
+  "demo_ideology_cConservative+" = "Ideology: Conservative or Very Conservative"
+))
+
+df_white_c    <- add_collapsed(df_white)
+df_black_c    <- add_collapsed(df_black)
+df_hispanic_c <- add_collapsed(df_hispanic)
+df_other_c    <- add_collapsed(df_other)
+
+# Cell sizes behind the collapsed interaction, for the table note.
+cell_sizes_collapsed <- bind_rows(
+  df_white_c    %>% mutate(race = "White"),
+  df_black_c    %>% mutate(race = "Black"),
+  df_hispanic_c %>% mutate(race = "Hispanic"),
+  df_other_c    %>% mutate(race = "Other")
+) %>%
+  filter(demo_ideology_c == "Conservative+") %>%
+  distinct(race, case_id, demo_gender) %>%
+  count(race, demo_gender)
+
+print(cell_sizes_collapsed)
+
+fit_collapsed <- function(d) {
+  feols(response_gap ~
+          demo_gender * demo_ideology_c +
+          demo_age +
+          demo_educ_category +
+          demo_region4 +
+          demo_income_category +
+          religious |
+          question + llm_model,
+        cluster = ~case_id,
+        data = d)
+}
+
+model_white_c    <- fit_collapsed(df_white_c)
+model_black_c    <- fit_collapsed(df_black_c)
+model_hispanic_c <- fit_collapsed(df_hispanic_c)
+model_other_c    <- fit_collapsed(df_other_c)
+
+etable(model_white_c, model_black_c, model_hispanic_c, model_other_c,
+       headers = c("White", "Black", "Hispanic", "Other"),
+       title = "Subgroup Analysis: Collapsed Ideology (Conservative+)",
+       digits = 3,
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))
+```
+
+```{r collapsed_vs_extreme}
+# Side-by-side read-off of the interaction coefficient under both bands.
+pull_int <- function(m, race, spec) {
+  nm <- grep("^demo_genderFemale:demo_ideology", names(coef(m)), value = TRUE)
+  data.frame(
+    race     = race,
+    spec     = spec,
+    term     = nm,
+    estimate = round(unname(coef(m)[nm]), 4),
+    se       = round(unname(fixest::se(m)[nm]), 4),
+    p        = round(unname(fixest::pvalue(m)[nm]), 4),
+    row.names = NULL
+  )
+}
+
+interaction_comparison <- bind_rows(
+  pull_int(model_white,      "White",    "Extreme (Very Conservative)"),
+  pull_int(model_black,      "Black",    "Extreme (Very Conservative)"),
+  pull_int(model_hispanic,   "Hispanic", "Extreme (Very Conservative)"),
+  pull_int(model_other,      "Other",    "Extreme (Very Conservative)"),
+  pull_int(model_white_c,    "White",    "Collapsed (Conservative+)"),
+  pull_int(model_black_c,    "Black",    "Collapsed (Conservative+)"),
+  pull_int(model_hispanic_c, "Hispanic", "Collapsed (Conservative+)"),
+  pull_int(model_other_c,    "Other",    "Collapsed (Conservative+)")
+) %>%
+  filter(grepl("Very Conservative|Conservative\\+", term)) %>%
+  arrange(race, spec)
+
+print(interaction_comparison)
+```
+
+```{r collapsed_table_tex}
+tab_racial_subset_collapsed <- fixest::etable(
+  model_white_c, model_black_c, model_hispanic_c, model_other_c,
+  tex = TRUE,
+  title = "Subgroup Analysis: Gender Interactions by Race, Conservative and Very Conservative Collapsed",
+  headers = c("White", "Black", "Hispanic", "Other"),
+  label = "tab:tab_racial_subset_collapsed",
+  drop = "question",
+  depvar = FALSE,
+  digits = 3,
+  signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1)
+)
+
+unlink(file.path(output_dir_path, "tables/tab_racial_subset_collapsed.tex"))
+cat(tab_racial_subset_collapsed,
+    file = file.path(output_dir_path, "tables/tab_racial_subset_collapsed.tex"))
+```
+
+```{r small_cell_checks}
+# Four robustness checks on the race-specific Female x Very Conservative
+# interactions: a correction for multiple comparisons, exact permutation tests
+# at the smallest cells, partial pooling across the race x ideology grid, and
+# the bootstrap that degenerates at n = 1.
+
+ideo_order_sc <- c("Very Liberal", "Liberal", "Moderate",
+                   "Conservative", "Very Conservative")
+
+race_models_sc <- list(Black = model_black, Hispanic = model_hispanic,
+                    White = model_white, Other = model_other)
+
+# Resolve the coefficient name rather than hard-coding it: indexing coef() with
+# a string that does not match returns NA silently.
+vc_of <- function(m) {
+  nm <- grep("^demo_genderFemale:demo_ideologyVery Conservative$",
+             names(coef(m)), value = TRUE)
+  stopifnot(length(nm) == 1)
+  nm
+}
+
+## 1. Benjamini-Hochberg across the four race-stratified interactions
+bh <- bind_rows(lapply(names(race_models_sc), function(r) {
+  m <- race_models_sc[[r]]; nm <- vc_of(m)
+  data.frame(race = r,
+             beta = unname(coef(m)[nm]),
+             se   = unname(fixest::se(m)[nm]),
+             p    = unname(fixest::pvalue(m)[nm]))
+})) %>% arrange(p)
+bh$threshold <- seq_len(nrow(bh)) / nrow(bh) * 0.05
+bh$q      <- p.adjust(bh$p, method = "BH")
+bh$q_bonf <- p.adjust(bh$p, method = "bonferroni")
+cat("\n=== BH, four race-stratified interactions ===\n")
+print(as.data.frame(bh), digits = 4, row.names = FALSE)
+
+## 2. Benjamini-Hochberg across every Female x Ideology interaction
+bh_all <- bind_rows(lapply(names(race_models_sc), function(r) {
+  m  <- race_models_sc[[r]]
+  nm <- grep("^demo_genderFemale:demo_ideology", names(coef(m)), value = TRUE)
+  data.frame(race = r, term = nm,
+             beta = unname(coef(m)[nm]),
+             p    = unname(fixest::pvalue(m)[nm]))
+})) %>% arrange(p)
+bh_all$q      <- p.adjust(bh_all$p, method = "BH")
+bh_all$q_bonf <- p.adjust(bh_all$p, method = "bonferroni")
+cat("\n=== BH, all", nrow(bh_all),
+    "Female x Ideology interactions ===\n")
+print(as.data.frame(bh_all), digits = 4, row.names = FALSE)
+
+## 3. Exact permutation tests at the two smallest cells
+resp <- df_final %>%
+  group_by(case_id, demo_race, demo_ideology, demo_gender) %>%
+  summarise(g = mean(response_gap, na.rm = TRUE), .groups = "drop") %>%
+  filter(!is.nan(g))
+
+perm_cell <- function(race_label, side) {
+  cell <- resp %>% filter(demo_race == race_label,
+                          demo_ideology == "Very Conservative")
+  f <- cell$g[cell$demo_gender == "Female"]
+  m <- cell$g[cell$demo_gender == "Male"]
+  v <- c(f, m); nf <- length(f)
+  stopifnot(nf > 0, length(m) > 0, choose(length(v), nf) <= 1e6)
+  idx   <- combn(length(v), nf)
+  diffs <- apply(idx, 2, function(j) mean(v[j]) - mean(v[-j]))
+  obs   <- mean(f) - mean(m)
+  p <- if (side == "upper") mean(diffs >= obs - 1e-12) else mean(diffs <= obs + 1e-12)
+  list(n = length(v), nf = nf, arrangements = ncol(idx), obs = obs, p = p,
+       floor = 1 / ncol(idx), diffs = sort(diffs, decreasing = TRUE))
+}
+pb <- perm_cell("Black, non-Hispanic", "upper")
+ph <- perm_cell("Hispanic", "lower")
+cat("\n=== Exact permutation, one-sided in the observed direction ===\n")
+cat(sprintf("Black    n=%d F=%d arrangements=%d obs=%+.4f p=%.4f floor=%.4f\n",
+            pb$n, pb$nf, pb$arrangements, pb$obs, pb$p, pb$floor))
+cat("  arrangement differences:",
+    paste(sprintf("%+.3f", pb$diffs), collapse = ", "), "\n")
+cat(sprintf("Hispanic n=%d F=%d arrangements=%d obs=%+.4f p=%.4f floor=%.4f\n",
+            ph$n, ph$nf, ph$arrangements, ph$obs, ph$p, ph$floor))
+
+## 4. Partial pooling across the race x ideology grid
+grid <- resp %>%
+  group_by(demo_race, demo_ideology) %>%
+  summarise(nf = sum(demo_gender == "Female"),
+            nm = sum(demo_gender == "Male"),
+            d  = mean(g[demo_gender == "Female"]) - mean(g[demo_gender == "Male"]),
+            ss = sum((g[demo_gender == "Female"] - mean(g[demo_gender == "Female"]))^2) +
+                 sum((g[demo_gender == "Male"]   - mean(g[demo_gender == "Male"]))^2),
+            .groups = "drop") %>%
+  filter(nf > 0, nm > 0) %>%
+  mutate(dfree = nf + nm - 2,
+         demo_ideology = factor(as.character(demo_ideology),
+                                levels = ideo_order_sc)) %>%
+  arrange(demo_race, demo_ideology)
+
+s2 <- sum(grid$ss) / sum(grid$dfree)          # pooled within-cell variance
+grid$v <- s2 * (1 / grid$nf + 1 / grid$nm)
+tau2 <- max(0, var(grid$d) - mean(grid$v))    # method of moments, sample variance
+gm   <- mean(grid$d)
+grid$w      <- tau2 / (tau2 + grid$v)
+grid$shrunk <- gm + grid$w * (grid$d - gm)
+cat(sprintf("\n=== Partial pooling: %d cells, pooled within var %.4f, tau2 %.4f, grand mean %+.4f ===\n",
+            nrow(grid), s2, tau2, gm))
+print(as.data.frame(grid[, c("demo_race", "demo_ideology", "nf", "nm",
+                             "d", "v", "w", "shrunk")]),
+      digits = 3, row.names = FALSE)
+
+gv <- grid %>% filter(demo_ideology == "Very Conservative")
+tau2v <- max(0, var(gv$d) - mean(gv$v)); gmv <- mean(gv$d)
+gv$w_vc      <- tau2v / (tau2v + gv$v)
+gv$shrunk_vc <- gmv + gv$w_vc * (gv$d - gmv)
+cat(sprintf("\n--- pooling restricted to the four very conservative cells (tau2 %.4f, grand mean %+.4f) ---\n",
+            tau2v, gmv))
+print(as.data.frame(gv[, c("demo_race", "d", "w_vc", "shrunk_vc")]),
+      digits = 3, row.names = FALSE)
+
+## 5. The bootstrap that degenerates at n = 1
+# Stratified by gender, preserving the 1 woman and 4 men. The female stratum
+# holds one respondent and is therefore constant, so the 4^4 resamples of the
+# male stratum are enumerated in full.
+cellB <- resp %>% filter(demo_race == "Black, non-Hispanic",
+                         demo_ideology == "Very Conservative")
+fB <- cellB$g[cellB$demo_gender == "Female"]
+mB <- cellB$g[cellB$demo_gender == "Male"]
+stopifnot(length(fB) == 1, length(mB) > 1)
+boot <- mean(fB) - rowMeans(expand.grid(rep(list(mB), length(mB))))
+cat(sprintf("\n=== Bootstrap, Black very conservative cell, stratified by gender ===\nobs %+.3f  95%% percentile interval [%+.3f, %+.3f] over %d enumerated resamples\n",
+            mean(fB) - mean(mB),
+            quantile(boot, 0.025), quantile(boot, 0.975), length(boot)))
+cat("the female stratum holds one respondent, so the interval reflects variation among the men alone\n")
+
+## tables/tab_bh.tex, written the way the other tables in this file are
+fmt_q <- function(x) sub("^0", "", sprintf("%.3f", x))
+q_all <- max(bh_all$q[bh_all$race %in% c("Black", "Hispanic") &
+                      grepl("Very Conservative$", bh_all$term)])
+tab_bh <- c(
+  "\\begin{table}[H]",
+  "\\caption{\\label{tab:bh}Benjamini--Hochberg Correction Across the Four Race-Stratified Female~$\\times$~Very~Conservative Interactions}",
+  "\\begin{adjustbox}{center}",
+  "\\begin{tabular}[t]{lrrrr}",
+  "\\toprule",
+  "Race & $\\beta$ & $p$ & BH threshold & $q$ \\\\",
+  "\\midrule",
+  paste0(bh$race, " & ", sprintf("$%+0.3f$", bh$beta), " & ", fmt_q(bh$p),
+         " & ", fmt_q(bh$threshold), " & ",
+         ifelse(bh$q < 0.05, sprintf("\\textbf{%s}", fmt_q(bh$q)), fmt_q(bh$q)),
+         " \\\\"),
+  "\\bottomrule",
+  "\\end{tabular}",
+  "\\end{adjustbox}",
+  sprintf(paste0(
+    "\\noindent\\parbox{0.8\\textwidth}{\\vspace{0.5em}\\small\\textit{Note:} Tests ordered by $p$. ",
+    "The threshold for the $k$th of $m$ ordered tests is $(k/m)\\alpha$ with $\\alpha=.05$; $q$ reports ",
+    "false-discovery-rate adjusted $p$-values. Bold entries survive at $q<.05$. Applying the same procedure ",
+    "to the wider family of all %d Female~$\\times$~Ideology interactions estimated across the four ",
+    "models returns $q=%s$ for both the Black and Hispanic estimates, just outside the same threshold.}"),
+    nrow(bh_all), fmt_q(q_all)),
+  "\\end{table}")
+unlink(file.path(output_dir_path, "tables/tab_bh.tex"))
+writeLines(tab_bh, file.path(output_dir_path, "tables/tab_bh.tex"))
+cat("\n--- tables/tab_bh.tex written ---\n")
+```
+
+
+## Consolidated Main Table
+
+```{r}
+tab_main <- fixest::etable(
+  gap, white_gap, black_gap, hispanic_gap, other_gap,
+  tex = TRUE,
+  title = "Demographic Effects on LLM-Human Prediction Gaps: Overall and Race-Stratified Models",
+  headers = c("LLM-Human(Overall)", "White", "Black", "Hispanic", "Other"),
+  label = "tab:main",
+  drop = "question",
+  depvar = FALSE,
+  digits = 3,
+  signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1)
+)
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_main.tex"))
+cat(tab_main, file = file.path(output_dir_path, "tables/tab_main.tex"))
+```
+
+
+# LLM-Specific Analysis
+
+```{r}
+# ============================================================================
+# Run Model 2 (Question Fixed Effects) by LLM
+# ============================================================================
+
+library(fixest)
+library(dplyr)
+
+# ============================================================================
+# SETUP
+# ============================================================================
+
+# Ensure question is a factor
+df_final$question <- as.factor(df_final$question)
+
+# Get unique LLM models (no hardcoding)
+llm_models <- as.character(unique(df_final$llm_model))
+cat("Found", length(llm_models), "LLM models:", paste(llm_models, collapse=", "), "\n\n")
+
+# Set up dictionary for variable labels
+lab <- c(
+  "demo_gender" = "Gender",
+  "demo_genderFemale" = "Female",
+  "demo_age" = "Age",
+  "demo_race" = "Race",
+  "demo_ideology" = "Ideology",
+  "demo_educ_category" = "Education",
+  "demo_income_category" = "Income",
+  "demo_region4Midwest" = "Region: Midwest",
+  "demo_region4South" = "Region: South",
+  "demo_region4West" = "Region: West",
+  "religious" = "Religious"
+)
+
+fixest::setFixest_dict(lab)
+
+# Create output directory
+output_dir_llm <- "model_results_original_format"
+dir.create(output_dir_llm, showWarnings = FALSE, recursive = TRUE)
+
+# Initialize storage
+all_results <- list()
+
+# ============================================================================
+# MAIN LOOP - Process Each LLM Model
+# ============================================================================
+
+for (llm in llm_models) {
+
+  cat("\n")
+  cat("================================================================================\n")
+  cat("Processing LLM Model:", llm, "\n")
+  cat("================================================================================\n\n")
+
+  # Create subdirectory for this LLM
+  llm_dir <- file.path(output_dir_llm, make.names(llm))
+  dir.create(llm_dir, showWarnings = FALSE, recursive = TRUE)
+
+  # Subset data for this LLM
+  df_subset <- df_final %>% filter(llm_model == llm)
+  cat("Sample size:", nrow(df_subset), "observations\n\n")
+
+  # Initialize results storage for this LLM
+  all_results[[llm]] <- list()
+
+  # ==========================================================================
+  # MODEL 2: Question Fixed Effects
+  # ==========================================================================
+
+  cat("Running Model 2: Question Fixed Effects...\n")
+
+  model2_gap <- feols(response_gap ~ demo_gender + demo_age + demo_race +
+                      demo_ideology + demo_educ_category + demo_income_category +
+                      demo_region4 + religious | question,
+                      cluster = ~case_id,
+                      data = df_subset)
+
+  model2_human <- feols(human_scaled ~ demo_gender + demo_age + demo_race +
+                        demo_ideology + demo_educ_category + demo_income_category +
+                        demo_region4 + religious | question,
+                        cluster = ~case_id,
+                        data = df_subset)
+
+  model2_llm <- feols(llm_scaled ~ demo_gender + demo_age + demo_race +
+                      demo_ideology + demo_educ_category + demo_income_category +
+                      demo_region4 + religious | question,
+                      cluster = ~case_id,
+                      data = df_subset)
+
+  # Store models
+  all_results[[llm]]$model2 <- list(
+    gap = model2_gap,
+    human = model2_human,
+    llm = model2_llm
+  )
+
+  # Create text output
+  cat("\n")
+  etable(model2_gap, model2_human, model2_llm,
+         headers = c("LLM - Human", "Human", "LLM"),
+         notes = "Fixed effects for questions included.",
+         tex = FALSE,
+         digits = 3,
+         signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))
+
+  # Save text output
+  etable(model2_gap, model2_human, model2_llm,
+         headers = c("LLM - Human", "Human", "LLM"),
+         notes = "Fixed effects for questions included.",
+         tex = FALSE,
+         digits = 3,
+         file = file.path(llm_dir, "model2.txt"),
+         signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))
+
+  cat("✓ Model 2 completed and saved\n\n")
+
+  cat("All models completed for", llm, "\n")
+  cat("Results saved to:", llm_dir, "\n\n")
+}
+
+# ============================================================================
+# CREATE COMPARISON TABLE ACROSS LLM MODELS
+# ============================================================================
+
+cat("\n")
+cat("================================================================================\n")
+cat("Creating Cross-Model Comparison Table\n")
+cat("================================================================================\n\n")
+
+# Model 2 Comparison
+cat("Creating Model 2 comparison table...\n")
+model2_list <- lapply(llm_models, function(x) all_results[[x]]$model2$gap)
+names(model2_list) <- llm_models
+
+etable(model2_list,
+       headers = llm_models,
+       title = "Model 2 Comparison: Question FE Across LLM Models",
+       tex = FALSE,
+       digits = 3,
+       file = file.path(output_dir_llm, "comparison_model2.txt"),
+       signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1))
+
+cat("✓ Model 2 comparison saved\n\n")
+
+# ============================================================================
+# SAVE RESULTS OBJECT
+# ============================================================================
+
+saveRDS(all_results, file = file.path(output_dir_llm, "all_results.rds"))
+cat("All results saved to:", file.path(output_dir_llm, "all_results.rds"), "\n\n")
+
+# ============================================================================
+# SUMMARY
+# ============================================================================
+
+cat("\n")
+cat("================================================================================\n")
+cat("ANALYSIS COMPLETE!\n")
+cat("================================================================================\n\n")
+cat("Processed", length(llm_models), "LLM models:", paste(llm_models, collapse = ", "), "\n\n")
+cat("Output structure:\n")
+cat(output_dir_llm, "/\n")
+cat("├── all_results.rds\n")
+cat("├── comparison_model2.txt\n")
+for (llm in llm_models) {
+  cat("├──", make.names(llm), "/\n")
+  cat("│   └── model2.txt\n")
+}
+cat("\n")
+cat("================================================================================\n")
+```
+
+# Visualization
+
+## Bar Chart
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(broom)
+
+# Just the significant coefficients in a cleaner format
+significant_only <- tidy(gap) %>%
+  filter(p.value < 0.05, !grepl("Fixed|Intercept", term)) %>%
+  mutate(
+    # Create the cleaned term names
+    term_clean = case_when(
+      grepl("Female", term) ~ "Female",
+      grepl("Age", term) ~ "Age",
+      grepl("Black", term) ~ "Black",
+      grepl("Hispanic", term) ~ "Hispanic", 
+      grepl("Other", term) ~ "Other Race",
+      grepl("Very Liberal", term) ~ "Very Liberal",
+      grepl("Liberal", term) ~ "Liberal",
+      grepl("Very Conservative", term) ~ "Very Conservative",
+      grepl("Income", term) ~ "Income",
+      grepl("West", term) ~ "West",
+      grepl("Midwest", term) ~ "Midwest",
+      grepl("South", term) ~ "South",
+      grepl("High School", term) ~ "< High School",
+      grepl("Some College", term) ~ "Some College",
+      grepl("Bachelor", term) ~ "Bachelor's+",
+      grepl("demo_income_category", term) ~ "Income",
+      grepl("demo_age", term) ~ "Age",
+      TRUE ~ term
+    ),
+    interpretation = case_when(
+      estimate > 0 ~ "LLMs overestimate",
+      estimate < 0 ~ "LLMs underestimate"
+    )
+  )
+
+# Simple bar chart
+simple_bar_plot <- ggplot(significant_only, aes(x = reorder(term_clean, estimate), y = estimate)) +
+  geom_col(aes(fill = estimate > 0), width = 0.7, alpha = 0.7) +
+  coord_flip() +
+  scale_fill_manual(values = c("FALSE" = "blue", "TRUE" = "red"),
+                    labels = c("FALSE" = "Underestimate", "TRUE" = "Overestimate"),
+                    name = "LLMs") +
+  geom_hline(yintercept = 0, linetype = "solid", color = "black") +
+  theme_minimal() +
+  theme(
+    panel.grid.major.y = element_blank(),
+    legend.position = "bottom"
+  ) +
+  labs(
+    # title = "Significant LLM Prediction Biases Only",
+    # subtitle = "Showing only demographic factors with p < 0.05",
+    x = "",
+    y = "Effect Size (LLM - Human Gap)",
+    # caption = "Positive values: LLM overestimates climate belief\nNegative values: LLM underestimates climate belief"
+  )
+
+print(simple_bar_plot)
+
+ggsave(file.path(output_dir_path, "figs/simple_bar_plot.png"), simple_bar_plot, 
+       width = 6, height = 5, dpi = 300)
+
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/simple_bar_plot.pdf"),
+  plot = simple_bar_plot,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+```
+
+## Compression Funnel Visualization
+
+```{r}
+# Aggregate predictions by demographic groups
+compression_data <- df_final %>%
+  group_by(demo_gender, demo_ideology, demo_race) %>%
+  summarise(
+    human_mean = mean(human_scaled, na.rm = TRUE),
+    llm_mean = mean(llm_scaled, na.rm = TRUE),
+    # response_gap = mean(response_gap, na.rm = TRUE),  
+    n = n(),
+    .groups = "drop"
+  )
+
+
+funnel_plot <- ggplot(compression_data, aes(x = human_mean, y = llm_mean)) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray90") +
+  geom_point(aes(size = n, color = demo_race), alpha = 0.6) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", linetype = "solid", alpha = 0.2) +
+  scale_size_continuous(range = c(2, 10)) +
+  theme_minimal() +
+  coord_equal() +
+  labs(
+    x = "Human Responses (Mean)",
+    y = "LLM Responses (Mean)",
+    color = "Race/Ethnicity", 
+    size = "Group size (n)"
+  )
+
+funnel_plot
+
+ggsave(file.path(output_dir_path, "figs/funnel_plot.png"), funnel_plot, 
+       width = 6, height = 5, dpi = 300)
+
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/funnel_plot.pdf"),
+  plot = funnel_plot,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+
+
+```
+
+```{r}
+# ============================================================================
+# Test 1: Slope of fitted line (if slope < 1, compression exists)
+# ============================================================================
+
+compression_model <- lm(llm_mean ~ human_mean, data = compression_data)
+summary(compression_model)
+
+slope <- coef(compression_model)["human_mean"]
+cat("Slope:", round(slope, 3), "\n")
+cat("If slope < 1, LLM compresses variation\n")
+cat("Compression:", ifelse(slope < 1, "YES", "NO"), "\n")
+
+# ============================================================================
+# Test 2: Variance ratio (LLM variance / Human variance)
+# ============================================================================
+
+# Overall variance comparison
+var_human <- var(compression_data$human_mean, na.rm = TRUE)
+var_llm <- var(compression_data$llm_mean, na.rm = TRUE)
+var_ratio <- var_llm / var_human
+
+cat("\nVariance of human means:", round(var_human, 4), "\n")
+cat("Variance of LLM means:", round(var_llm, 4), "\n")
+cat("Variance ratio (LLM/Human):", round(var_ratio, 3), "\n")
+cat("Compression %:", round((1 - var_ratio) * 100, 1), "%\n")
+
+# ============================================================================
+# Test 3: Per-question variance ratio (more robust)
+# ============================================================================
+
+variance_by_question <- df_final %>%
+  group_by(question) %>%
+  summarise(
+    var_human = var(human_scaled, na.rm = TRUE),
+    var_llm = var(llm_scaled, na.rm = TRUE),
+    var_ratio = var_llm / var_human,
+    .groups = "drop"
+  )
+
+cat("\nPer-question variance ratios:\n")
+print(variance_by_question)
+
+cat("\nMean variance ratio across questions:", 
+    round(mean(variance_by_question$var_ratio, na.rm = TRUE), 3), "\n")
+```
+
+## Separate Panels by Race/Ideology
+
+```{r}
+# Function to calculate marginal effects for FE models
+calc_marginal_effects_fe <- function(model, race_name, data_subset) {
+  
+  # Get predictions at observed values (accounts for FE automatically)
+  # We'll predict at each ideology × gender combination
+  pred_data <- data_subset %>%
+    select(demo_gender, demo_ideology, demo_age, demo_educ_category,
+           demo_income_category, demo_region4, religious, question, llm_model, case_id) %>%
+    distinct()
+  
+  # Get average marginal effects by gender and ideology
+  mfx <- predictions(model, 
+                     newdata = datagrid(
+                       demo_gender = c("Male", "Female"),
+                       demo_ideology = c("Very Liberal", "Liberal", "Moderate", 
+                                       "Conservative", "Very Conservative"),
+                       model = model
+                     ),
+                     by = c("demo_gender", "demo_ideology"))
+  
+  # Convert to dataframe and add race
+  mfx_df <- as.data.frame(mfx)
+  mfx_df$race <- race_name
+  
+  return(mfx_df)
+}
+
+# Alternative: Manual calculation using actual coefficient interpretation
+calc_marginal_manual <- function(model, race_name) {
+  
+  coefs <- coef(model)
+  vcov_mat <- vcov(model)
+  
+  # Base categories
+  ideologies <- c("Very Liberal", "Liberal", "Moderate", "Conservative", "Very Conservative")
+  
+  results <- list()
+  
+  for (ideo in ideologies) {
+    for (gender in c("Male", "Female")) {
+      
+      # Build linear combination
+      if (gender == "Male") {
+        # Just ideology main effect
+        if (ideo == "Moderate") {
+          pred <- 0  # Reference category
+          se <- 0
+        } else {
+          coef_name <- paste0("demo_ideology", ideo)
+          if (coef_name %in% names(coefs)) {
+            pred <- coefs[coef_name]
+            se <- sqrt(vcov_mat[coef_name, coef_name])
+          } else {
+            pred <- 0
+            se <- 0
+          }
+        }
+      } else {
+        # Female: main effect + ideology effect + interaction
+        pred <- 0
+        var_sum <- 0
+        
+        # Add female main effect
+        if ("demo_genderFemale" %in% names(coefs)) {
+          pred <- pred + coefs["demo_genderFemale"]
+          var_sum <- var_sum + vcov_mat["demo_genderFemale", "demo_genderFemale"]
+        }
+        
+        # Add ideology main effect
+        if (ideo != "Moderate") {
+          ideo_coef <- paste0("demo_ideology", ideo)
+          if (ideo_coef %in% names(coefs)) {
+            pred <- pred + coefs[ideo_coef]
+            var_sum <- var_sum + vcov_mat[ideo_coef, ideo_coef]
+            
+            # Add covariance term if female main effect exists
+            if ("demo_genderFemale" %in% names(coefs)) {
+              var_sum <- var_sum + 2 * vcov_mat["demo_genderFemale", ideo_coef]
+            }
+          }
+        }
+        
+        # Add interaction
+        if (ideo != "Moderate") {
+          interact_coef <- paste0("demo_genderFemale:demo_ideology", ideo)
+          if (interact_coef %in% names(coefs)) {
+            pred <- pred + coefs[interact_coef]
+            var_sum <- var_sum + vcov_mat[interact_coef, interact_coef]
+            
+            # Add covariance terms
+            if ("demo_genderFemale" %in% names(coefs)) {
+              var_sum <- var_sum + 2 * vcov_mat["demo_genderFemale", interact_coef]
+            }
+            ideo_coef <- paste0("demo_ideology", ideo)
+            if (ideo_coef %in% names(coefs)) {
+              var_sum <- var_sum + 2 * vcov_mat[ideo_coef, interact_coef]
+            }
+          }
+        }
+        
+        se <- sqrt(var_sum)
+      }
+      
+      results[[length(results) + 1]] <- data.frame(
+        demo_gender = gender,
+        demo_ideology = ideo,
+        predicted_gap = pred,
+        se = se,
+        ci_lower = pred - 1.96 * se,
+        ci_upper = pred + 1.96 * se,
+        race = race_name
+      )
+    }
+  }
+  
+  return(bind_rows(results))
+}
+
+# Calculate marginal effects for each race using manual method
+mfx_white <- calc_marginal_manual(model_white, "White")
+mfx_black <- calc_marginal_manual(model_black, "Black")
+mfx_hispanic <- calc_marginal_manual(model_hispanic, "Hispanic")
+mfx_other <- calc_marginal_manual(model_other, "Other")
+
+# Combine all marginal effects
+mfx_all <- bind_rows(mfx_white, mfx_black, mfx_hispanic, mfx_other)
+```
+
+```{r}
+p_marginal_race <- ggplot(mfx_all, aes(x = demo_ideology, y = predicted_gap, 
+                                        color = demo_gender, group = demo_gender)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  geom_ribbon(aes(ymin = ci_lower, ymax = ci_upper, fill = demo_gender), 
+              alpha = 0.2, color = NA) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  facet_wrap(~race, ncol = 2) +
+  scale_color_hue() +
+  scale_fill_hue() +
+  labs(
+    x = "Political Ideology",
+    y = "Predicted LLM-Human Gap",
+    color = "Sex/Gender",
+    fill = "Sex/Gender"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold", size = 13),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(face = "bold", size = 11)
+  )
+
+print(p_marginal_race)
+
+ggsave(file.path(output_dir_path, "figs/marginal_race.png"), p_marginal_race, 
+       width = 12, height = 8, dpi = 300)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/p_marginal_race.pdf"),
+  plot = p_marginal_race,
+  device = "pdf",
+  width = 12, height = 8, dpi = 300
+)
+
+```
+
+## Human-LLM Box Plot
+
+```{r}
+# Calculate mean values for each race × gender combination
+pred_means <- df_final %>%
+  mutate(
+    race_category = case_when(
+      is_black == 1 ~ "Black",
+      is_hispanic == 1 ~ "Hispanic",
+      is_other_race == 1 ~ "Other",
+      TRUE ~ "White"
+    ),
+    gender = ifelse(is_female == 1, "Female", "Male")
+  ) %>%
+  filter(race_category %in% c("White", "Black", "Hispanic", "Other")) %>%  # Focus on White and Black
+  group_by(race_category, gender) %>%
+  summarise(
+    # LLM predictions
+    llm_mean = mean(llm_scaled, na.rm = TRUE),
+    llm_sd = sd(llm_scaled, na.rm = TRUE),
+    
+    # Human actual
+    human_mean = mean(human_scaled, na.rm = TRUE),
+    human_sd = sd(human_scaled, na.rm = TRUE),
+    
+    # Sample size
+    n = n(),
+    
+    .groups = "drop"
+  ) %>%
+  mutate(
+    # Standard errors
+    llm_se = llm_sd / sqrt(n),
+    human_se = human_sd / sqrt(n),
+    
+    # Gap calculation
+    gap = llm_mean - human_mean,
+    gap_se = sqrt(llm_se^2 + human_se^2),
+    gap_conf_low = gap - 1.96 * gap_se,
+    gap_conf_high = gap + 1.96 * gap_se,
+    
+    # For plotting
+    gender = factor(gender, levels = c("Male", "Female")),
+    gender_numeric = as.numeric(gender),
+    race = factor(race_category, levels = c("White", "Black", "Hispanic", "Other"))
+  )
+
+# View the predicted means
+print("Predicted Means:")
+print(pred_means %>% select(race, gender, llm_mean, human_mean, gap, n))
+```
+
+
+```{r}
+# ============================================
+# PLOT 2: Absolute Levels (LLM vs Human)
+# ============================================
+
+# Reshape for plotting LLM and Human side by side
+pred_means_long <- pred_means %>%
+  select(race, gender, gender_numeric, llm_mean, llm_se, human_mean, human_se) %>%
+  pivot_longer(cols = c(llm_mean, human_mean),
+               names_to = "source",
+               values_to = "mean_value") %>%
+  mutate(
+    se = ifelse(source == "llm_mean", llm_se, human_se),
+    source = ifelse(source == "llm_mean", "LLM", "Human"),
+    source = factor(source, levels = c("Human", "LLM")),
+    conf_low = mean_value - 1.96 * se,
+    conf_high = mean_value + 1.96 * se
+  )
+
+```
+
+
+```{r}
+# ============================================
+# Side-by-Side Panels with Boxes
+# ============================================
+
+plot_levels_panels <- ggplot(pred_means_long, 
+                             aes(x = gender_numeric, y = mean_value, 
+                                 color = race, group = race)) +
+  geom_line(linewidth = 1.2, alpha = 0.8,
+            arrow = arrow(length = unit(0.25, "cm"), type = "closed")) +
+  geom_point(size = 3) +
+  geom_errorbar(aes(ymin = conf_low, ymax = conf_high),
+                width = 0.05, linewidth = 0.6, alpha = 0.7) +
+  facet_wrap(~source, ncol = 2) +
+  # scale_color_manual(values = c("White" = "#f4aa54", "Black" = "#50c4e3"),
+  #                   name = "Race") +
+  scale_x_continuous(breaks = c(1, 2), 
+                    labels = c("Male", "Female"),
+                    limits = c(0.85, 2.15)) +
+  labs(
+    # title = "Climate Opinion Scores: Human vs LLM",
+    #    subtitle = "Left = Human actual responses | Right = LLM predictions",
+       x = "",
+       y = "Mean Climate Opinion Score (Scaled)") +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(size = 12),
+    strip.text = element_text(size = 11),
+    strip.background = element_rect(fill = "white", color = "black", linewidth = 0.5),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.5),
+    panel.spacing = unit(0.5, "lines"),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text.x = element_text(size = 11)
+  )
+
+print(plot_levels_panels)
+ggsave(file.path(output_dir_path, "figs/levels_panels.png"), plot_levels_panels, width = 8, height = 5, dpi = 300)
+
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/plot_levels_panels.pdf"),
+  plot = plot_levels_panels,
+  device = "pdf",
+  width = 8, height = 5, dpi = 300
+)
+
+```
+
+## Coefficient Divergence Forest Plot
+
+```{r}
+
+# Function to extract coefficients from Model 2 (Question FE)
+extract_model2_coefs <- function(model_results, llm_name) {
+  model <- model_results[[llm_name]]$model2$gap
+  
+  # Get coefficients and standard errors
+  coef_df <- data.frame(
+    llm_model = llm_name,
+    variable = names(coef(model)),
+    coefficient = as.numeric(coef(model)),
+    se = as.numeric(se(model)),
+    stringsAsFactors = FALSE
+  )
+  
+  # Calculate p-values (2-sided test)
+  coef_df$z_score <- coef_df$coefficient / coef_df$se
+  coef_df$p_value <- 2 * pnorm(-abs(coef_df$z_score))
+  
+  # Add significance stars
+  coef_df$significance <- case_when(
+    coef_df$p_value < 0.001 ~ "***",
+    coef_df$p_value < 0.01 ~ "**",
+    coef_df$p_value < 0.05 ~ "*",
+    TRUE ~ ""
+  )
+  
+  # Calculate confidence intervals
+  coef_df$ci_lower <- coef_df$coefficient - 1.96 * coef_df$se
+  coef_df$ci_upper <- coef_df$coefficient + 1.96 * coef_df$se
+  
+  return(coef_df)
+}
+
+# Extract coefficients for all models
+all_coefs <- bind_rows(lapply(names(all_results), function(llm) {
+  extract_model2_coefs(all_results, llm)
+}))
+
+# Clean variable names for display
+all_coefs <- all_coefs %>%
+  mutate(
+    variable_clean = case_when(
+      variable == "demo_genderFemale" ~ "Female",
+      variable == "demo_age" ~ "Age",
+      variable == "demo_raceBlack,non-Hispanic" ~ "Black",
+      variable == "demo_raceOther,non-Hispanic" ~ "Other Race",
+      variable == "demo_raceHispanic" ~ "Hispanic",
+      variable == "demo_ideologyVeryLiberal" ~ "Very Liberal",
+      variable == "demo_ideologyLiberal" ~ "Liberal",
+      variable == "demo_ideologyConservative" ~ "Conservative",
+      variable == "demo_ideologyVeryConservative" ~ "Very Conservative",
+      variable == "demo_educ_categoryLessthanhighschool" ~ "< High School",
+      variable == "demo_educ_categorySomecollege" ~ "Some College",
+      variable == "demo_educ_categoryBachelor'sdegreeorhigher" ~ "Bachelor+",
+      variable == "demo_income_category" ~ "Income",
+      variable == "demo_region4West" ~ "West",
+      variable == "demo_region4Midwest" ~ "Midwest",
+      variable == "demo_region4South" ~ "South",
+      variable == "religious" ~ "Religious",
+      TRUE ~ variable
+    )
+  )
+
+# Define key demographics to focus on
+key_demographics <- c("Female", "Age", "Black", "Hispanic", "Other Race",
+                      "Very Liberal", "Liberal", "Conservative", "Very Conservative",
+                      "< High School", "Some College", "Bachelor+", 
+                      "Income", "West", "Midwest", "South", "Religious")
+
+# Filter to key demographics
+coefs_key <- all_coefs %>%
+  filter(variable_clean %in% key_demographics)
+
+# Order variables by mean coefficient across models
+var_order <- coefs_key %>%
+  group_by(variable_clean) %>%
+  summarise(mean_coef = mean(coefficient, na.rm = TRUE)) %>%
+  arrange(mean_coef) %>%
+  pull(variable_clean)
+
+coefs_key$variable_clean <- factor(coefs_key$variable_clean, levels = var_order)
+
+
+p_divergence <- ggplot(coefs_key, aes(x = coefficient, y = variable_clean)) +
+  # Add vertical line at zero
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.5) +
+  # Add confidence intervals
+  geom_errorbar(aes(xmin = ci_lower, xmax = ci_upper, color = llm_model),
+                position = position_dodge(width = 0.7), 
+                width = 0, alpha = 0.4, linewidth = 1, orientation = "y") +
+  
+  # Add points
+  geom_point(aes(color = llm_model, shape = llm_model),
+             position = position_dodge(width = 0.7), 
+             size = 3, alpha = 0.9) +
+  # Color by model using Set1 palette
+  scale_color_gdocs(name = "LLM Model") +  
+  scale_shape_manual(values = c(16, 17, 15, 18, 8, 1), name = "LLM Model") +
+  
+  # Labels
+  labs(
+    x = "Coefficient (Positive = LLM Overestimates)",
+    y = "",
+  ) +
+  
+  # Theme
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 11, color = "gray40"),
+    legend.position = "bottom",
+    legend.text = element_text(size = 11),
+    legend.title = element_text(size = 12, face = "bold"),
+    legend.key.size = unit(1, "cm"),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text.y = element_text(size = 12),
+    axis.text.x = element_text(size = 12)
+  )
+
+print(p_divergence)
+
+ggsave(file.path(output_dir_path, "figs/coefficient_divergence_plot.png"), p_divergence, width = 11, height = 8, dpi = 300)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/p_divergence.pdf"),
+  plot = p_divergence,
+  device = "pdf",
+  width = 11, height = 8, dpi = 300
+)
+
+```
+
+## Model Pairs Comparision
+```{r}
+# Create pairwise comparisons
+create_pair_comparison <- function(model1_name, model2_name) {
+  df1 <- coefs_key %>% filter(llm_model == model1_name) %>% 
+    select(variable_clean, coef1 = coefficient, p1 = p_value)
+  df2 <- coefs_key %>% filter(llm_model == model2_name) %>% 
+    select(variable_clean, coef2 = coefficient, p2 = p_value)
+  
+  paired <- inner_join(df1, df2, by = "variable_clean")
+  paired$both_sig <- paired$p1 < 0.05 & paired$p2 < 0.05
+  paired$opposite_sign <- sign(paired$coef1) != sign(paired$coef2)
+  
+  return(paired)
+}
+
+# Compare GPT models (should be similar)
+pair_gpt <- create_pair_comparison("gpt-4o-2024-08-06", "gpt-5-2025-08-07")
+
+p_gpt_comparison <- ggplot(pair_gpt, aes(x = coef1, y = coef2)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", alpha = 0.5) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50", alpha = 0.5) +
+  geom_abline(intercept = 0, slope = 1, color = "gray70", linetype = "dotted") +
+  geom_point(aes(color = both_sig, shape = opposite_sign), size = 3, alpha = 0.8) +
+  geom_text_repel(aes(label = variable_clean), size = 3, alpha = 0.7) +
+  scale_color_manual(values = c("FALSE" = "gray60", "TRUE" = "#E67368"),
+                     labels = c("At least one NS", "Both significant"),
+                     name = "Significance") +
+  scale_shape_manual(values = c("FALSE" = 16, "TRUE" = 17),
+                     labels = c("Same sign", "Opposite sign"),
+                     name = "Agreement") +
+  labs(
+    # title = "GPT-4o vs GPT-5: Same Family Comparison",
+    x = "GPT-4o Coefficient",
+    y = "GPT-5 Coefficient",
+    # caption = "Diagonal line shows perfect agreement"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    legend.position = "right"
+  )
+
+# Compare GPT vs Llama (should be different)
+pair_different <- create_pair_comparison("gpt-5-2025-08-07", "llama3")
+
+p_different_comparison <- ggplot(pair_different, aes(x = coef1, y = coef2)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", alpha = 0.5) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray50", alpha = 0.5) +
+  geom_abline(intercept = 0, slope = 1, color = "gray70", linetype = "dotted") +
+  geom_point(aes(color = both_sig, shape = opposite_sign), size = 3, alpha = 0.8) +
+  geom_text_repel(aes(label = variable_clean), size = 3, alpha = 0.7) +
+  scale_color_manual(values = c("FALSE" = "gray60", "TRUE" = "#E67368"),
+                     labels = c("At least one NS", "Both significant"),
+                     name = "Significance") +
+  scale_shape_manual(values = c("FALSE" = 16, "TRUE" = 17),
+                     labels = c("Same sign", "Opposite sign"),
+                     name = "Agreement") +
+  labs(
+    # title = "GPT-5 vs Llama3: Cross-Family Disagreement",
+    x = "GPT-5 Coefficient",
+    y = "Llama3 Coefficient",
+    # caption = "Note points in opposite quadrants"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    legend.position = "right"
+  )
+
+# # Combine pair comparisons
+# p_pairs_combined <- p_gpt_comparison / p_different_comparison
+# p_pairs_combined <- p_pairs_combined + 
+#   plot_annotation(
+#     title = "Model-to-Model Coefficient Comparison",
+#     subtitle = "Within-family vs. cross-family agreement patterns",
+#     theme = theme(
+#       plot.title = element_text(face = "bold", size = 14),
+#       plot.subtitle = element_text(size = 11, color = "gray40")
+#     )
+#   )
+
+print(p_gpt_comparison)
+print(p_different_comparison)
+
+ggsave(file.path(output_dir_path, "figs/model_pairs_comparison1.png"), p_gpt_comparison, width = 6, height = 5, dpi = 300)
+
+ggsave(file.path(output_dir_path, "figs/model_pairs_comparison2.png"), p_different_comparison, width = 6, height = 5, dpi = 300)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/model_pairs_comparison1.pdf"),
+  plot = p_gpt_comparison,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/model_pairs_comparison2.pdf"),
+  plot = p_different_comparison,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+```
+
+## Racialized Gender Pattern Forest
+
+```{r}
+binary_white_fe_v2 <- feols(
+  response_gap ~ is_female + is_low_income + is_old + is_low_education + 
+                 demo_age + demo_educ_category + demo_income_category,
+  fixef = c("question", "llm_model", "demo_ideology", "demo_region4", "religious"),
+  cluster = ~case_id,
+  data = df_white
+)
+
+```
+
+```{r}
+test_white_fe <- feols(
+  response_gap ~ is_female,
+  fixef = c("question", "llm_model", "demo_ideology", "demo_region4", "religious", "demo_income_category", "demo_age", "demo_educ_category"),
+  cluster = ~case_id,
+  data = df_white
+)
+
+test_black_fe <- feols(
+  response_gap ~ is_female,
+  fixef = c("question", "llm_model", "demo_ideology", "demo_region4", "religious", "demo_income_category", "demo_age", "demo_educ_category"),
+  cluster = ~case_id,
+  data = df_black
+)
+
+test_other_fe <- feols(
+  response_gap ~ is_female,
+  fixef = c("question", "llm_model", "demo_ideology", "demo_region4", "religious", "demo_income_category", "demo_age", "demo_educ_category"),
+  cluster = ~case_id,
+  data = df_other
+)
+
+test_hispanic_fe <- feols(
+  response_gap ~ is_female,
+  fixef = c("question", "llm_model", "demo_ideology", "demo_region4", "religious", "demo_income_category", "demo_age", "demo_educ_category"),
+  cluster = ~case_id,
+  data = df_hispanic
+)
+
+coefs_list_test <- list(
+  white = coef(test_white_fe),
+  black = coef(test_black_fe),
+  hispanic = coef(test_other_fe),
+  other = coef(test_hispanic_fe)
+)
+
+etable(test_white_fe, test_black_fe, test_other_fe, test_hispanic_fe)
+
+# View all
+coefs_list_test
+
+```
+
+
+```{r}
+# Extract coefficients from new models (Female only with FE controls)
+race_models <- list(
+  "White" = test_white_fe,
+  "Black" = test_black_fe,
+  "Hispanic" = test_hispanic_fe,
+  "Other" = test_other_fe
+)
+
+# Create tidy dataset
+race_coef_data <- map_dfr(names(race_models), function(race_name) {
+  model <- race_models[[race_name]]
+  
+  broom::tidy(model, conf.int = TRUE) %>%
+  filter(term == "is_female") %>%
+    mutate(
+      race = race_name,
+      dimension_clean = "Female",
+      significance = case_when(
+        p.value < 0.001 ~ "***",
+        p.value < 0.01 ~ "**",
+        p.value < 0.05 ~ "*",
+        p.value < 0.1 ~ ".",
+        TRUE ~ ""
+      ),
+      sig_category = case_when(
+        p.value < 0.05 ~ "p < 0.05",
+        TRUE ~ "p >= 0.05"
+      )
+    ) %>%
+    select(race, dimension = term, dimension_clean, 
+           coefficient = estimate, se = std.error,
+           conf.low, conf.high, pvalue = p.value, 
+           significance, sig_category)
+}) %>%
+  mutate(
+    race = factor(race, levels = c("White", "Black", "Hispanic", "Other"))
+  )
+
+# Check the data
+print(race_coef_data)
+
+# Create bar plot (similar to the simpler figure you shared earlier)
+plot_gender_by_race <- ggplot(race_coef_data,
+                              aes(x = race, y = coefficient, fill = race)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50", linewidth = 0.5) +
+  geom_col(width = 0.7, alpha = 0.9) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high),
+                width = 0.2, linewidth = 0.8, color = "black") +
+  geom_point(aes(shape = sig_category), size = 3, color = "black") +
+  scale_fill_manual(values = c("White" = "#f4aa54",
+                               "Black" = "#50c4e3",
+                               "Hispanic" = "#e881e8",
+                               "Other" = "#002091"),
+                    guide = "none") +
+  scale_shape_manual(values = c("p < 0.05" = 16, "p >= 0.05" = 1),
+                     name = "p-value",
+                     drop = FALSE,
+                     labels = c("p < 0.05" = "p < 0.05 (statistically significant)", 
+                               "p >= 0.05" = "p ≥ 0.05 (statistically not significant)")) +
+  labs(
+    x = "Race/Ethnicity",
+    y = "Female Coefficient (LLM-Human Response Gap)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank()
+  )
+
+print(plot_gender_by_race)
+
+ggsave(file.path(output_dir_path, "figs/gender_by_race.png"), 
+       plot_gender_by_race, width = 6, height = 5, dpi = 300)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/mgender_by_race.pdf"),
+  plot = plot_gender_by_race,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+```
+
+## Female × Very Conservative coefficient by race
+
+```{r}
+# Extract coefficients and standard errors for Female × Very Conservative
+coef_comparison <- data.frame(
+  Race = c("White", "Black", "Hispanic", "Other"),
+  Coefficient = c(
+    coef(model_white)["demo_genderFemale:demo_ideologyVery Conservative"],
+    coef(model_black)["demo_genderFemale:demo_ideologyVery Conservative"],
+    coef(model_hispanic)["demo_genderFemale:demo_ideologyVery Conservative"],
+    coef(model_other)["demo_genderFemale:demo_ideologyVery Conservative"]
+  ),
+  SE = c(
+    se(model_white)["demo_genderFemale:demo_ideologyVery Conservative"],
+    se(model_black)["demo_genderFemale:demo_ideologyVery Conservative"],
+    se(model_hispanic)["demo_genderFemale:demo_ideologyVery Conservative"],
+    se(model_other)["demo_genderFemale:demo_ideologyVery Conservative"]
+  )
+)
+
+# Calculate confidence intervals
+coef_comparison <- coef_comparison %>%
+  mutate(
+    CI_lower = Coefficient - 1.96 * SE,
+    CI_upper = Coefficient + 1.96 * SE,
+    Significant = ifelse(CI_lower > 0 | CI_upper < 0, "Yes", "No")
+  )
+
+# Plot coefficient comparison
+p_coef_comparison <- ggplot(coef_comparison, aes(x = reorder(Race, Coefficient), y = Coefficient, color = Significant)) +
+  geom_point(size = 4) +
+  geom_errorbar(aes(ymin = CI_lower, ymax = CI_upper), width = 0.2, linewidth = 1) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  coord_flip() +
+  scale_color_manual(values = c("No" = "gray60", "Yes" = "#F97A00")) +
+  labs(
+    # title = "Gender × Very Conservative Ideology Effect Varies by Race",
+    # subtitle = "Female interaction coefficient from subgroup models",
+    x = "Race/Ethnicity",
+    y = "Coefficient (Female × Very Conservative)",
+    # caption = "Error bars show 95% confidence intervals. Positive = LLMs overestimate women more than men."
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold", size = 14),
+    panel.grid.major.y = element_blank()
+  )
+
+print(p_coef_comparison)
+ggsave(file.path(output_dir_path, "figs/p_coef_comparison.png"), 
+       p_coef_comparison, width = 6, height = 5, dpi = 300)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/p_coef_comparison.pdf"),
+  plot = p_coef_comparison,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+```
+
+## Predicted gap for very conservatives by race and gender
+
+```{r}
+mfx_verycons <- mfx_all %>% 
+  filter(demo_ideology == "Very Conservative")
+p_verycons <- ggplot(mfx_verycons, aes(x = race, y = predicted_gap, 
+                                        color = demo_gender, group = demo_gender)) +
+  geom_point(size = 4, position = position_dodge(width = 0.3)) +
+  geom_errorbar(aes(ymin = ci_lower, ymax = ci_upper), 
+                width = 0.2, linewidth = 1, position = position_dodge(width = 0.3)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  labs(
+    x = "Race/Ethnicity",
+    y = "Predicted LLM-Human Gap",
+    color = "Sex/Gender"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(face = "bold", size = 13),
+    panel.grid.major.x = element_blank()
+  )
+
+print(p_verycons)
+ggsave(file.path(output_dir_path, "figs/p_verycons.png"), 
+       p_verycons, width = 6, height = 5, dpi = 300)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/p_verycons.pdf"),
+  plot = p_verycons,
+  device = "pdf",
+  width = 6, height = 5, dpi = 300
+)
+```
+
+# Appendix
+
+## Footnote Very Conservative
+
+```{r}
+df_final %>%
+  filter(demo_ideology == "Very Conservative") %>%
+  group_by(demo_race) %>%
+  summarise(mean_gap = mean(response_gap, na.rm = TRUE))
+
+df_final %>%
+  filter(demo_ideology == "Very Conservative" & 
+         demo_race == "Black, non-Hispanic") %>%
+  group_by(demo_gender) %>%
+  summarise(mean_gap = mean(response_gap, na.rm = TRUE), n = n())
+
+
+df_final %>%
+  filter(demo_ideology == "Very Conservative" & 
+         demo_race == "Hispanic") %>%
+  group_by(demo_gender) %>%
+  summarise(mean_gap = mean(response_gap, na.rm = TRUE), n = n())
+
+```
+
+## Robustness: Excluding Don't-Know Responses
+
+The primary specification keeps every substantive answer and scales each item by
+its full instrument range, including the "Don't know" option where the codebook
+codes one. Nine of the twenty items carry such an option. Below, a row is
+dropped wherever either the respondent or the model selected that option, and
+the affected items are rescaled to their remaining range.
+
+For `happening` the "Don't know" code sits between "No" (1) and "Yes" (3) rather
+than at the floor, so removing it leaves a binary item.
+
+```{r dk_robustness}
+dk_codes <- tibble::tribble(
+  ~question,            ~dk,
+  "happening",            2,
+  "cause_recoded",        1,
+  "sci_consensus",        1,
+  "harm_personally",      0,
+  "harm_US",              0,
+  "harm_dev_countries",   0,
+  "harm_future_gen",      0,
+  "harm_plants_animals",  0,
+  "hear_GW_media",        0
+)
+
+bounds_nodk <- item_bounds %>%
+  left_join(dk_codes, by = "question") %>%
+  mutate(lo = if_else(!is.na(dk) & dk == lo, lo + 1, lo)) %>%
+  dplyr::select(question, lo, hi)
+
+df_nodk <- df %>%
+  left_join(dk_codes, by = "question") %>%
+  filter(is.na(dk) | (human_response != dk & llm_response_numeric != dk)) %>%
+  dplyr::select(-dk) %>%
+  left_join(bounds_nodk, by = "question") %>%
+  filter(llm_response_numeric >= lo, llm_response_numeric <= hi,
+         human_response       >= lo, human_response       <= hi) %>%
+  mutate(
+    llm_scaled   = (llm_response_numeric - lo) / (hi - lo),
+    human_scaled = (human_response       - lo) / (hi - lo),
+    response_gap = llm_scaled - human_scaled
+  )
+
+cat("rows:", nrow(df_nodk),
+    " mean gap:", round(mean(df_nodk$response_gap), 4), "\n")
+
+variance_nodk <- df_nodk %>%
+  group_by(question) %>%
+  summarise(var_human = var(human_scaled),
+            var_llm   = var(llm_scaled),
+            var_ratio = var_llm / var_human, .groups = "drop")
+
+cat("mean variance ratio:", round(mean(variance_nodk$var_ratio), 3),
+    " compression:", round((1 - mean(variance_nodk$var_ratio)) * 100, 1), "%\n")
+
+# Does the intersectional result survive excluding don't-know responses?
+# Same specification as the primary race-stratified models, fitted on df_nodk.
+df_nodk$question <- as.factor(df_nodk$question)
+
+fit_nodk <- function(d) {
+  feols(response_gap ~
+          demo_gender * demo_ideology +
+          demo_age + demo_educ_category + demo_region4 +
+          demo_income_category + religious |
+          question + llm_model,
+        cluster = ~case_id, data = d)
+}
+
+cat("\nFemale x Very Conservative interaction, don't-know excluded:\n")
+nodk_int <- bind_rows(lapply(
+  c("White, non-Hispanic", "Black, non-Hispanic", "Hispanic", "Other, non-Hispanic"),
+  function(rc) {
+    d  <- df_nodk[df_nodk$demo_race == rc, ]
+    m  <- fit_nodk(d)
+    nm <- grep("^demo_genderFemale:demo_ideologyVery Conservative$",
+               names(coef(m)), value = TRUE)
+    stopifnot(length(nm) == 1)
+    data.frame(race = sub(", non-Hispanic", "", rc),
+               beta = unname(coef(m)[nm]),
+               se   = unname(fixest::se(m)[nm]),
+               p    = unname(fixest::pvalue(m)[nm]),
+               n    = nrow(d))
+  }))
+nodk_int <- nodk_int[order(nodk_int$p), ]
+nodk_int$q <- p.adjust(nodk_int$p, method = "BH")
+print(as.data.frame(nodk_int), digits = 4, row.names = FALSE)
+```
+
+## Abstention on the Two Items With Matched Response Options
+
+```{r abstention_matched}
+# The don't-know category sits inside the response ordering on these two items,
+# so humans and models could both select it. Denominators are valid responses in
+# the analytic sample and differ by model, since models returned different
+# numbers of parseable answers.
+matched_items <- tibble::tribble(
+  ~question,      ~dk, ~label,
+  "happening",      2, "Happening (cat.\\ 2)",
+  "sci_consensus",  1, "Sci.\\ consensus (cat.\\ 1)"
+)
+model_labels <- c("gemma3" = "Gemma-3", "gpt-5-2025-08-07" = "GPT-5",
+                  "gpt-4o-2024-08-06" = "GPT-4o", "mistral" = "Mistral",
+                  "phi4" = "Phi-4", "llama3" = "Llama-3")
+
+abst <- df_final %>% inner_join(matched_items, by = "question")
+stopifnot(all(as.character(unique(abst$llm_model)) %in% names(model_labels)))
+
+abst_models <- abst %>%
+  group_by(label, who = model_labels[as.character(llm_model)]) %>%
+  summarise(n = n(), k = sum(llm_response_numeric == dk), .groups = "drop")
+
+abst_all <- abst %>%
+  group_by(label) %>%
+  summarise(n = n(), k = sum(llm_response_numeric == dk), .groups = "drop") %>%
+  mutate(who = "All models")
+
+abst_human <- abst %>%
+  distinct(label, case_id, human_response, dk) %>%
+  group_by(label) %>%
+  summarise(n = n(), k = sum(human_response == dk), .groups = "drop") %>%
+  mutate(who = "Human respondents")
+
+abst_long <- bind_rows(abst_human, abst_models, abst_all) %>%
+  mutate(pct = 100 * k / n)
+cat("\n=== Abstention, analytic sample ===\n")
+print(as.data.frame(abst_long[order(abst_long$label, -abst_long$pct),
+                              c("label","who","k","n","pct")]),
+      digits = 3, row.names = FALSE)
+
+# Row order: humans, then models by descending rate on the happening item, then pooled.
+rate1 <- abst_long %>% filter(grepl("^Happening", label))
+ord <- c("Human respondents",
+         rate1$who[rate1$who %in% model_labels][order(-rate1$pct[rate1$who %in% model_labels])],
+         "All models")
+
+abst_wide <- abst_long %>%
+  mutate(cell = sprintf("%.1f\\%% (%d/%s)", pct, k, formatC(n, big.mark = ",", format = "d"))) %>%
+  dplyr::select(who, label, cell) %>%
+  tidyr::pivot_wider(names_from = label, values_from = cell)
+abst_wide <- abst_wide[match(ord, abst_wide$who), ]
+
+body <- paste0(abst_wide$who, " & ", abst_wide[[2]], " & ", abst_wide[[3]], " \\\\")
+tab_abstention <- c(
+  "\\begin{table}[H]",
+  "\\caption{Abstention Rates by Respondent Type and Model on the Two Items With Matched Response Options}\\label{tab:abstention}",
+  "\\begin{adjustbox}{center}",
+  "\\begin{tabular}[t]{lrr}",
+  "\\toprule",
+  paste0(" & ", names(abst_wide)[2], " & ", names(abst_wide)[3], " \\\\"),
+  "\\midrule", body[1], "\\midrule", body[2:(length(body) - 1)], "\\midrule",
+  body[length(body)], "\\bottomrule",
+  "\\end{tabular}", "\\end{adjustbox}",
+  paste0("\\noindent\\parbox{0.8\\textwidth}{\\vspace{0.5em}\\small\\textit{Note:} ",
+         "Each cell gives the share of valid responses in the analytic sample that selected the ",
+         "don't-know category, with the count and denominator in parentheses. Denominators differ ",
+         "across models because models returned different numbers of parseable responses. The ",
+         "eighteen remaining items either present no such category or code it outside the range ",
+         "the system prompt permitted, so they cannot support this comparison.}"),
+  "\\end{table}")
+unlink(file.path(output_dir_path, "tables/tab_abstention.tex"))
+writeLines(tab_abstention, file.path(output_dir_path, "tables/tab_abstention.tex"))
+cat("\n--- tables/tab_abstention.tex written ---\n")
+```
+
+## Between-Wave Movement in Item Means
+
+```{r wave_drift}
+# Bounds how much of the prediction gap could reflect genuine opinion change
+# between the December 2024 human wave and the September-November 2025 model
+# runs. Item means are weighted by weight_wave and scaled by the same instrument
+# bounds used above, and the don't-know category is dropped wherever the codebook
+# places it outside the response scale, matching the primary specification.
+ccam_all <- readr::read_csv("../data/climate_survey_sample.csv", show_col_types = FALSE)
+dk0 <- dk_codes$question[dk_codes$dk == 0]
+
+wave_means <- bind_rows(lapply(item_bounds$question, function(q) {
+  b <- item_bounds[item_bounds$question == q, ]
+  s <- data.frame(wave = suppressWarnings(as.numeric(ccam_all$wave)),
+                  w    = suppressWarnings(as.numeric(ccam_all$weight_wave)),
+                  y    = suppressWarnings(as.numeric(ccam_all[[q]])))
+  s <- s[!is.na(s$wave) & !is.na(s$w) & !is.na(s$y) & s$y >= b$lo & s$y <= b$hi, ]
+  if (q %in% dk0) s <- s[s$y != 0, ]
+  s$z <- (s$y - b$lo) / (b$hi - b$lo)
+  s %>% group_by(wave) %>% filter(dplyr::n() >= 50) %>%
+    summarise(question = q, m = weighted.mean(z, w), n_resp = dplyr::n(), .groups = "drop")
+}))
+stopifnot(nrow(wave_means) > 0, all(wave_means$wave %in% 1:31))
+
+cat("\n=== Item coverage across waves (>= 50 valid responses) ===\n")
+print(as.data.frame(wave_means %>% count(question, name = "waves") %>% arrange(waves)),
+      row.names = FALSE)
+
+drift <- function(step) {
+  a <- wave_means %>% dplyr::select(question, wave, m)
+  b <- a %>% mutate(wave = wave - step) %>% rename(m2 = m)
+  inner_join(a, b, by = c("question", "wave")) %>%
+    mutate(d = abs(m2 - m), later = wave + step)
+}
+
+cat("\n=== Between-wave movement in item means ===\n")
+for (st in c(1, 2)) {
+  dd  <- drift(st)
+  per <- dd %>% group_by(question) %>% summarise(mi = mean(d), .groups = "drop")
+  cat(sprintf("  step %d wave(s) (~%2d months): pairs %3d  mean %.4f  median %.4f  p90 %.4f  item-weighted %.4f\n",
+              st, st * 6, nrow(dd), mean(dd$d), median(dd$d), quantile(dd$d, 0.9), mean(per$mi)))
+}
+
+cat("\n=== Movement by era, six-month steps ===\n")
+dd1  <- drift(1)
+eras <- list(c(2, 8), c(9, 15), c(16, 22), c(23, 27), c(28, 31))
+for (e in eras) {
+  s <- dd1 %>% filter(later >= e[1], later <= e[2])
+  cat(sprintf("  waves %2d-%2d: pairs %3d  mean %.4f  median %.4f\n",
+              e[1], e[2], nrow(s), mean(s$d), median(s$d)))
+}
+
+cat("\n=== Final four intervals, closest in time to the December 2024 wave ===\n")
+for (st in c(1, 2)) {
+  s <- drift(st) %>% filter(later >= 28)
+  cat(sprintf("  step %d wave(s): pairs %3d  mean %.4f  median %.4f\n",
+              st, nrow(s), mean(s$d), median(s$d)))
+}
+```
+
+## Selection of "Never" on the Timing Item
+
+```{r never_timing}
+# Computed on the analytic sample, so denominators are valid responses to this
+# item rather than the full respondent count. df_final already carries the +1
+# shift onto the human coding, in which 1 = "Never".
+NEVER <- 1
+nev <- df_final %>% filter(question == "when_harm_US")
+ideo_display <- c("Very Liberal" = "Very liberal", "Liberal" = "Liberal",
+                  "Moderate" = "Moderate", "Conservative" = "Conservative",
+                  "Very Conservative" = "Very conservative")
+
+hum <- nev %>% distinct(case_id, demo_ideology, human_response) %>%
+  group_by(demo_ideology) %>%
+  summarise(n_h = dplyr::n(), k_h = sum(human_response == NEVER), .groups = "drop")
+llm <- nev %>% group_by(demo_ideology) %>%
+  summarise(n_l = dplyr::n(), k_l = sum(llm_response_numeric == NEVER), .groups = "drop")
+
+nev_tab <- inner_join(hum, llm, by = "demo_ideology") %>%
+  mutate(ideo = factor(ideo_display[as.character(demo_ideology)],
+                       levels = unname(ideo_display))) %>%
+  arrange(ideo) %>%
+  mutate(pct_h = 100 * k_h / n_h, pct_l = 100 * k_l / n_l)
+cat("\n=== 'Never' on the timing item by persona ideology, analytic sample ===\n")
+print(as.data.frame(nev_tab[, c("ideo","n_h","k_h","pct_h","n_l","k_l","pct_l")]),
+      digits = 3, row.names = FALSE)
+
+by_model <- nev %>% group_by(llm_model) %>%
+  summarise(n = dplyr::n(), k = sum(llm_response_numeric == NEVER),
+            pct = 100 * k / dplyr::n(), .groups = "drop") %>% arrange(pct)
+cat("\n=== 'Never' by model ===\n")
+print(as.data.frame(by_model), digits = 3, row.names = FALSE)
+
+body <- paste0(as.character(nev_tab$ideo), " & ",
+               sprintf("%.1f\\%%", nev_tab$pct_h), " & ",
+               sprintf("%.1f\\%%", nev_tab$pct_l), " \\\\")
+tab_never <- c(
+  "\\begin{table}[H]",
+  "\\caption{Selection of ``Never'' on the Timing Item by Persona Ideology}\\label{tab:never}",
+  "\\begin{adjustbox}{center}", "\\begin{tabular}[t]{lrr}", "\\toprule",
+  "Persona ideology & Human respondents & LLM predictions \\\\", "\\midrule",
+  body, "\\bottomrule", "\\end{tabular}", "\\end{adjustbox}",
+  sprintf(paste0(
+    "\\noindent\\parbox{0.8\\textwidth}{\\vspace{0.5em}\\small\\textit{Note:} Percentages are the ",
+    "share selecting ``Never'' in response to when global warming will begin harming people in the ",
+    "United States, computed on valid responses to that item in the analytic sample. Human $n = %s$; ",
+    "LLM $n = %s$, pooling six models. Across the six the share runs from %.1f\\%% to %.1f\\%%.}"),
+    formatC(sum(nev_tab$n_h), big.mark = "{,}", format = "d"),
+    formatC(sum(nev_tab$n_l), big.mark = "{,}", format = "d"),
+    min(by_model$pct), max(by_model$pct)),
+  "\\end{table}")
+unlink(file.path(output_dir_path, "tables/tab_never.tex"))
+writeLines(tab_never, file.path(output_dir_path, "tables/tab_never.tex"))
+cat("\n--- tables/tab_never.tex written ---\n")
+```
+
+## Decoding Sensitivity Under Persona Conditioning
+
+```{r decoding_persona}
+# Response agreement across three repeats under persona conditioning, from the 48
+# run files in results/persona_sensitivity. A cell is a (persona, item) pair, and
+# agreement is the share of cells where all three repeats returned the same
+# numeric response, over cells where all three returned one.
+sens_files <- list.files("../results/persona_sensitivity",
+                         pattern = "_results\\.csv$", full.names = TRUE)
+stopifnot(length(sens_files) == 48)
+
+sens <- bind_rows(lapply(sens_files, function(f) {
+  b <- basename(f)
+  k <- regmatches(b, regexec(
+    "_([a-z0-9.-]+)_temp[0-9.]+_persona_sens_([ABC])_P[0-9_]+_r([0-9])_results\\.csv$", b))[[1]]
+  stopifnot(length(k) == 4)
+  readr::read_csv(f, col_select = c(case_id, question, llm_response_numeric),
+                  show_col_types = FALSE, progress = FALSE) %>%
+    mutate(model = k[2], setting = k[3], rep = as.integer(k[4]))
+}))
+
+model_disp <- c("llama3" = "Llama-3", "gemma3" = "Gemma-3", "phi4" = "Phi-4",
+                "mistral" = "Mistral", "gpt-4o-2024-08-06" = "GPT-4o",
+                "gpt-5-2025-08-07" = "GPT-5")
+stopifnot(all(unique(sens$model) %in% names(model_disp)))
+
+agree <- sens %>%
+  group_by(model, setting, case_id, question) %>%
+  summarise(n_rep = dplyr::n(),
+            n_ans = sum(!is.na(llm_response_numeric)),
+            same  = dplyr::n_distinct(llm_response_numeric[!is.na(llm_response_numeric)]) == 1,
+            .groups = "drop") %>%
+  filter(n_rep == 3, n_ans == 3) %>%
+  group_by(model, setting) %>%
+  summarise(cells = dplyr::n(), pct = 100 * mean(same), .groups = "drop") %>%
+  mutate(model = model_disp[model])
+cat("\n=== Agreement across three repeats, persona-conditioned ===\n")
+print(as.data.frame(agree), digits = 4, row.names = FALSE)
+
+# GPT-5 coverage, on the same numeric column the agreement uses
+gpt5 <- sens %>% filter(model == "gpt-5-2025-08-07") %>%
+  group_by(rep) %>%
+  summarise(answered = sum(!is.na(llm_response_numeric)), queries = dplyr::n(),
+            pct = 100 * answered / dplyr::n(), .groups = "drop")
+cat("\n=== GPT-5 response coverage per repeat ===\n")
+print(as.data.frame(gpt5), digits = 4, row.names = FALSE)
+
+# The table combining agreement with measured compression is built in the
+# temp_compression chunk below, where both quantities are available.
+```
+
+## Respondent Counts by Race, Ideology, and Gender
+
+```{r cell_sizes}
+# Composition of the analytic sample, one row per respondent.
+race_display <- c("White, non-Hispanic" = "White", "Black, non-Hispanic" = "Black",
+                  "Other, non-Hispanic" = "Other", "Hispanic" = "Hispanic")
+ideo_cs <- c("Very Liberal" = "Very liberal", "Liberal" = "Liberal", "Moderate" = "Moderate",
+             "Conservative" = "Conservative", "Very Conservative" = "Very conservative")
+
+cs <- df_final %>%
+  distinct(case_id, demo_race, demo_ideology, demo_gender) %>%
+  count(demo_race, demo_ideology, demo_gender, name = "k") %>%
+  tidyr::pivot_wider(names_from = demo_gender, values_from = k, values_fill = 0) %>%
+  mutate(Total = Male + Female,
+         race = factor(race_display[as.character(demo_race)], levels = unname(race_display)),
+         ideo = factor(ideo_cs[as.character(demo_ideology)], levels = unname(ideo_cs))) %>%
+  arrange(race, ideo)
+stopifnot(sum(cs$Total) == dplyr::n_distinct(df_final$case_id))
+cat("\n=== Respondent counts by race, ideology, gender ===\n")
+print(as.data.frame(cs[, c("race", "ideo", "Male", "Female", "Total")]), row.names = FALSE)
+cat(sprintf("totals: male %d, female %d, N %d\n", sum(cs$Male), sum(cs$Female), sum(cs$Total)))
+
+blk <- cs[cs$race == "Black" & cs$ideo == "Very conservative", ]
+hsp <- cs[cs$race == "Hispanic" & cs$ideo == "Very conservative", ]
+
+body <- character(0)
+for (rc in unname(race_display)) {
+  s <- cs[cs$race == rc, ]
+  body <- c(body, paste0(rc, " & ", as.character(s$ideo), " & ", s$Male, " & ", s$Female,
+                         " & ", s$Total, " \\\\"))
+  if (rc != tail(unname(race_display), 1)) body <- c(body, "\\addlinespace")
+}
+tab_cell_sizes <- c(
+  "\\begin{table}[H]",
+  "",
+  "\\centering",
+  sprintf("\\caption{Respondent counts by race, political ideology, and gender (analytic sample, $N=%d$).}\\label{tab:cell_sizes}",
+          sum(cs$Total)),
+  "\\begin{tabular}{llrrr}",
+  "\\toprule",
+  "Race & Ideology & Male & Female & Total \\\\",
+  "\\midrule",
+  body,
+  "\\midrule",
+  sprintf("\\multicolumn{2}{l}{Total} & %d & %d & %d \\\\", sum(cs$Male), sum(cs$Female), sum(cs$Total)),
+  "\\bottomrule",
+  "\\end{tabular}",
+  sprintf(paste0(
+    "\\noindent\\parbox{0.8\\textwidth}{\\vspace{0.5em}\\small\\textit{Note:} Cells at the very conservative ",
+    "extreme are small, particularly for Black ($n=%d$; %d female) and Hispanic ($n=%d$) respondents, so the ",
+    "race-specific Female~$\\times$~Very~Conservative interactions should be read as exploratory. ",
+    "Appendix~\\ref{app:smallcell} reports four robustness checks on these estimates: a widened ideological ",
+    "band, correction for multiple comparisons, exact permutation tests, and partial pooling.}"),
+    blk$Total, blk$Female, hsp$Total),
+  "",
+  "\\end{table}")
+unlink(file.path(output_dir_path, "tables/tab_cell_sizes.tex"))
+writeLines(tab_cell_sizes, file.path(output_dir_path, "tables/tab_cell_sizes.tex"))
+cat("\n--- tables/tab_cell_sizes.tex written ---\n")
+```
+
+## Compression by Model, and the Estimates Without GPT-5
+
+```{r exclude_gpt5}
+# GPT-5 is the one model whose temperature the API fixes at 1, so it is the only
+# source of sampling noise in the primary configuration. Here: each model's own
+# compression, then the main quantities with GPT-5 removed.
+comp_by_model <- df_final %>%
+  group_by(llm_model, question) %>%
+  summarise(ratio = var(llm_scaled) / var(human_scaled), .groups = "drop") %>%
+  group_by(llm_model) %>%
+  summarise(mean_ratio = mean(ratio, na.rm = TRUE),
+            compression = 100 * (1 - mean(ratio, na.rm = TRUE)), .groups = "drop") %>%
+  arrange(desc(compression))
+cat("\n=== Variance compression by model ===\n")
+print(as.data.frame(comp_by_model), digits = 4, row.names = FALSE)
+
+df_no5 <- df_final %>% filter(llm_model != "gpt-5-2025-08-07")
+df_no5$question  <- as.factor(df_no5$question)
+df_no5$llm_model <- droplevels(as.factor(df_no5$llm_model))
+cat(sprintf("\nrows retained: %d of %d (%.1f%%); models: %s\n",
+            nrow(df_no5), nrow(df_final), 100 * nrow(df_no5) / nrow(df_final),
+            paste(levels(df_no5$llm_model), collapse = ", ")))
+
+comp_no5 <- df_no5 %>% group_by(question) %>%
+  summarise(ratio = var(llm_scaled) / var(human_scaled), .groups = "drop")
+cat(sprintf("without GPT-5: mean variance ratio %.3f, compression %.1f%%, mean gap %+.4f\n",
+            mean(comp_no5$ratio), 100 * (1 - mean(comp_no5$ratio)), mean(df_no5$response_gap)))
+
+fit_no5 <- function(d) {
+  feols(response_gap ~ demo_gender * demo_ideology + demo_age + demo_educ_category +
+          demo_region4 + demo_income_category + religious | question + llm_model,
+        cluster = ~case_id, data = d)
+}
+no5 <- bind_rows(lapply(
+  c("White, non-Hispanic", "Black, non-Hispanic", "Hispanic", "Other, non-Hispanic"),
+  function(rc) {
+    d  <- df_no5[df_no5$demo_race == rc, ]
+    m  <- fit_no5(d)
+    nm <- grep("^demo_genderFemale:demo_ideologyVery Conservative$", names(coef(m)), value = TRUE)
+    stopifnot(length(nm) == 1)
+    data.frame(race = sub(", non-Hispanic", "", rc), beta = unname(coef(m)[nm]),
+               se = unname(fixest::se(m)[nm]), p = unname(fixest::pvalue(m)[nm]), n = nrow(d))
+  }))
+no5 <- no5[order(no5$p), ]
+no5$q <- p.adjust(no5$p, method = "BH")
+cat("\n=== Female x Very Conservative, GPT-5 excluded ===\n")
+print(as.data.frame(no5), digits = 4, row.names = FALSE)
+```
+
+## Does Temperature-1 Sampling Inflate Measured Diversity?
+
+```{r temp_compression}
+# Compression is a variance claim, so sampling noise added by the decoder inflates
+# the LLM/human variance ratio without improving any individual prediction. Settings
+# A and C in results/persona_sensitivity hold the 76 personas and 20 items fixed and
+# differ only in temperature, which isolates that effect. Levels here are not
+# comparable to the main analysis: the subset is stratified across all 40 cells
+# rather than drawn to be representative, so only the A-versus-C contrast is read.
+tc_files <- list.files("../results/persona_sensitivity", pattern = "_results\\.csv$",
+                       full.names = TRUE)
+dk0_tc <- dk_codes$question[dk_codes$dk == 0]
+
+tc <- bind_rows(lapply(tc_files, function(f) {
+  b <- basename(f)
+  k <- regmatches(b, regexec(
+    "_([a-z0-9.-]+)_temp[0-9.]+_persona_sens_([ABC])_P[0-9_]+_r([0-9])_results\\.csv$", b))[[1]]
+  d <- readr::read_csv(f, col_select = c(case_id, question, llm_response_numeric, human_response),
+                       show_col_types = FALSE, progress = FALSE)
+  d$llm_response_numeric <- suppressWarnings(as.numeric(d$llm_response_numeric))
+  d$llm_response_numeric[d$question == "when_harm_US"] <-
+    d$llm_response_numeric[d$question == "when_harm_US"] + 1
+  d %>% filter(!is.na(llm_response_numeric), !is.na(human_response)) %>%
+    left_join(item_bounds, by = "question") %>%
+    filter(llm_response_numeric >= lo, llm_response_numeric <= hi,
+           human_response >= lo, human_response <= hi,
+           !(question %in% dk0_tc & human_response == 0)) %>%
+    group_by(question) %>%
+    filter(dplyr::n() >= 30) %>%
+    summarise(ratio = var((llm_response_numeric - lo) / (hi - lo)) /
+                      var((human_response - lo) / (hi - lo)), .groups = "drop") %>%
+    summarise(model = k[2], setting = k[3], rep = as.integer(k[4]),
+              ratio = mean(ratio, na.rm = TRUE), nq = dplyr::n())
+}))
+
+model_disp_tc <- c("llama3" = "Llama-3", "gemma3" = "Gemma-3", "phi4" = "Phi-4",
+                   "mistral" = "Mistral", "gpt-4o-2024-08-06" = "GPT-4o",
+                   "gpt-5-2025-08-07" = "GPT-5")
+tc_sum <- tc %>% mutate(model = model_disp_tc[model]) %>%
+  group_by(model, setting) %>% summarise(ratio = mean(ratio), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = setting, values_from = ratio) %>%
+  mutate(comp_A = 100 * (1 - A), comp_C = 100 * (1 - C), change = comp_A - comp_C) %>%
+  arrange(desc(change))
+cat("\n=== Measured compression at temperature 0 (A) and temperature 1 (C) ===\n")
+print(as.data.frame(tc_sum), digits = 4, row.names = FALSE)
+
+pooled <- tc %>% filter(model != "gpt-5-2025-08-07", setting %in% c("A", "C")) %>%
+  group_by(setting) %>% summarise(ratio = mean(ratio), .groups = "drop") %>%
+  mutate(compression = 100 * (1 - ratio))
+cat("\npooled over the five models with both settings:\n")
+print(as.data.frame(pooled), digits = 4, row.names = FALSE)
+
+# tables/tab_decoding.tex: response agreement and measured compression together
+ord_tc <- c("Llama-3", "Gemma-3", "Phi-4", "Mistral", "GPT-4o", "GPT-5")
+ag <- agree %>% mutate(cell = sprintf("%.1f\\%%", pct)) %>%
+  dplyr::select(model, setting, cell) %>%
+  tidyr::pivot_wider(names_from = setting, values_from = cell, values_fill = "---")
+cp <- tc_sum %>%
+  mutate(cA = ifelse(is.na(comp_A), "---", sprintf("%.1f\\%%", comp_A)),
+         cC = ifelse(is.na(comp_C), "---", sprintf("%.1f\\%%", comp_C))) %>%
+  dplyr::select(model, cA, cC)
+tb <- ag %>% left_join(cp, by = "model")
+tb <- tb[match(ord_tc, tb$model), ]
+body <- paste0(tb$model, " & ", tb$A, " & ", tb$B, " & ", tb$C, " & ", tb$cA, " & ", tb$cC, " \\\\")
+tab_decoding <- c(
+  "\\begin{table}[H]",
+  "\\caption{Response Agreement and Measured Compression Under Persona Conditioning}\\label{tab:decoding}",
+  "\\begin{adjustbox}{center}", "\\begin{tabular}[t]{lrrrrr}", "\\toprule",
+  " & \\multicolumn{3}{c}{Response agreement} & \\multicolumn{2}{c}{Measured compression} \\\\",
+  "\\cmidrule(lr){2-4} \\cmidrule(lr){5-6}",
+  " & A (temp 0) & B (temp 0) & C (temp 1) & A (temp 0) & C (temp 1) \\\\",
+  "\\midrule", body, "\\bottomrule", "\\end{tabular}", "\\end{adjustbox}",
+  sprintf(paste0(
+    "\\noindent\\parbox{0.8\\textwidth}{\\vspace{0.5em}\\small\\textit{Note:} Response agreement is the ",
+    "percentage of (persona, item) cells returning an identical response across three repeats of the same ",
+    "configuration, computed over cells where all three returned a response. Measured compression is one ",
+    "minus the mean per-question ratio of model variance to human variance, averaged over the three repeats. ",
+    "Setting A is the configuration used for the main results; setting B holds temperature at 0 and moves ",
+    "top\\_p to the opposite end of its range; setting C samples at temperature 1. GPT-5 ran setting C only, ",
+    "since the API coerces its temperature, and returned parseable responses for %.1f--%.1f\\%% of queries ",
+    "across its three repeats. Compression levels are not comparable to the compression figures in ",
+    "Section~\\ref{subsec:compression}: these 76 personas were stratified across all 40 race by gender by ",
+    "ideology cells rather than drawn to be representative, so only the contrast between settings is ",
+    "interpretable.}"),
+    min(gpt5$pct), max(gpt5$pct)),
+  "\\end{table}")
+unlink(file.path(output_dir_path, "tables/tab_decoding.tex"))
+writeLines(tab_decoding, file.path(output_dir_path, "tables/tab_decoding.tex"))
+cat("\n--- tables/tab_decoding.tex written ---\n")
+```
+
+
+## Variance Analysis
+
+```{r}
+
+# Create table
+variance_table <- variance_by_question %>%
+  mutate(
+    Question = question,
+    `Human Variance` = round(var_human, 4),
+    `LLM Variance` = round(var_llm, 4),
+    `Variance Ratio` = round(var_ratio, 3),
+    `Compression (%)` = round((1 - var_ratio) * 100, 1)
+  ) %>%
+  select(Question, `Human Variance`, `LLM Variance`, `Variance Ratio`, `Compression (%)`) %>%
+  arrange(Question)
+
+# Add summary row
+summary_row <- tibble(
+  Question = "Mean",
+  `Human Variance` = round(mean(variance_by_question$var_human), 4),
+  `LLM Variance` = round(mean(variance_by_question$var_llm), 4),
+  `Variance Ratio` = round(mean(variance_by_question$var_ratio), 3),
+  `Compression (%)` = round((1 - mean(variance_by_question$var_ratio)) * 100, 1)
+)
+
+variance_table_full <- bind_rows(variance_table, summary_row)
+
+print(variance_table_full)
+
+# Create LaTeX table
+tab_variance <- variance_table_full %>%
+  kbl(
+    format = "latex",
+    booktabs = TRUE,
+    caption = "Variance Compression by Question",
+    label = "tab:variance",
+    align = c("l", "r", "r", "r", "r")
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position"),
+    font_size = 9
+  ) %>%
+  row_spec(nrow(variance_table_full), bold = TRUE) %>%
+  footnote(
+    general = "Variance ratio = LLM variance / Human variance. Values below 1 indicate LLM predictions are more compressed than human responses. Compression percentage = (1 - variance ratio) $\\\\times$ 100.",
+    general_title = "Note: ",
+    footnote_as_chunk = TRUE,
+    threeparttable = TRUE,
+    escape = FALSE
+  )
+
+# Save table
+unlink(file.path(output_dir_path, "tables/tab_variance.tex"))
+cat(tab_variance, file = file.path(output_dir_path, "tables/tab_variance.tex"))
+
+```
+
+## Temperature Test
+
+```{r}
+df_baseline <- read.csv("../results/all_baseline.csv") %>%
+  rescale_to_bounds()
+
+# Calculate baseline stats by model AND temperature
+baseline_by_temp_model <- df_baseline %>%
+  group_by(llm_model, temperature) %>%
+  summarise(
+    baseline_mean = mean(baseline_scaled, na.rm = TRUE),
+    baseline_sd = sd(baseline_scaled, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+print(baseline_by_temp_model)
+
+tab_baseline <- knitr::kable(baseline_by_temp_model,
+                             format = "latex",
+                             caption = "Baseline Statistics by Model and Temperature",
+                             label = "tab:baseline_by_temp",
+                             digits = 3,
+                             booktabs = TRUE)
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_baseline_by_temp.tex"))
+cat(tab_baseline, file = file.path(output_dir_path, "tables/tab_baseline_by_temp.tex"))
+
+```
+
+## Top_p Test
+
+```{r}
+df_top_p <- read.csv("../results/top_p_sensitivity.csv") %>%
+  rescale_to_bounds()
+
+# Calculate baseline stats by model AND top_p
+baseline_by_top_p_model <- df_top_p %>%
+  group_by(llm_model, top_p) %>%
+  summarise(
+    baseline_mean = mean(baseline_scaled, na.rm = TRUE),
+    baseline_sd = sd(baseline_scaled, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  )
+
+print(baseline_by_top_p_model)
+
+tab_top_p <- knitr::kable(baseline_by_top_p_model,
+                           format = "latex",
+                           caption = "Baseline Statistics by Model and top\\_p",
+                           label = "tab:baseline_by_top_p",
+                           digits = 3,
+                           booktabs = TRUE)
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_baseline_by_top_p.tex"))
+cat(tab_top_p, file = file.path(output_dir_path, "tables/tab_baseline_by_top_p.tex"))
+
+```
+
+## Baseline
+
+```{r}
+
+df_baseline <- read.csv("../results/all_baseline.csv") %>%
+  rescale_to_bounds() %>%
+  filter(temperature == 0.1)
+
+# Calculate baseline statistics by question
+baseline_stats <- df_baseline %>%
+  group_by(question) %>% 
+  summarise(
+    baseline_mean = mean(baseline_scaled, na.rm = TRUE),
+    baseline_sd = sd(baseline_scaled, na.rm = TRUE),
+    baseline_median = median(baseline_scaled, na.rm = TRUE),
+    n_baseline = n(),
+    .groups = "drop"
+  )
+
+# Combine with your AVERAGED persona data
+df_comparison <- df_normalized %>%  
+  left_join(baseline_stats, by = c("question")) %>%
+  mutate(
+    # Gaps (persona_gap might already exist as response_gap)
+    persona_gap = response_gap,  # or llm_scaled - human_scaled
+    baseline_gap = baseline_mean - human_scaled,
+    
+    # persona_effect metrics
+    persona_error = abs(persona_gap),
+    baseline_error = abs(baseline_gap),
+    persona_effect = baseline_error - persona_error  # Positive = persona better
+  )
+
+# Verify scaling consistency
+check_scaling <- df_comparison %>%
+  group_by(question) %>%
+  summarise(
+    persona_min = min(llm_scaled, na.rm = TRUE),
+    persona_max = max(llm_scaled, na.rm = TRUE),
+    baseline_min = first(baseline_mean),  # Same for all in question
+    baseline_max = first(baseline_mean),  # Will be same as min (no variation)
+    human_min = min(human_scaled, na.rm = TRUE),
+    human_max = max(human_scaled, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+print(check_scaling)
+
+# Overall comparison
+overall_comparison <- df_comparison %>%
+  summarise(
+    mean_baseline_error = mean(baseline_error, na.rm = TRUE),
+    mean_persona_error = mean(persona_error, na.rm = TRUE),
+    mean_persona_effect = mean(persona_effect, na.rm = TRUE),
+    pct_improved = mean(persona_effect > 0, na.rm = TRUE) * 100
+  )
+
+print(overall_comparison)
+
+# By demographic group
+demographic_comparison <- df_comparison %>%
+  group_by(demo_ideology) %>%
+  summarise(
+    baseline_error = mean(baseline_error, na.rm = TRUE),
+    persona_error = mean(persona_error, na.rm = TRUE),
+    persona_effect = mean(persona_effect, na.rm = TRUE),
+    n = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(persona_effect))
+
+print(demographic_comparison)
+```
+
+## Single Variable Test
+
+### All Isolated Effects (Single Variable Test)
+
+
+```{r}
+combined_df <- read.csv("../results/all_single_test.csv")
+
+# ============================================================================
+# Calculate Isolated Effects for ALL Sensitivity Variables
+# Compare to Controlled Effects from Full-Persona Regression
+# ============================================================================
+
+library(tidyverse)
+
+# ============================================================================
+# STEP 1: Calculate Isolated Effects (from single-variable tests)
+# ============================================================================
+
+# --- Gender (1 = Male, 2 = Female) ---
+gender_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_gender") %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(sensitivity_gender) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n()) %>%
+  summarise(
+    variable = "Gender",
+    isolated_effect = mean_gap[sensitivity_gender == 2] - mean_gap[sensitivity_gender == 1],
+    comparison = "Female - Male",
+    n = sum(n)
+  )
+
+# --- Race (1 = White, 2 = Black, 3 = Hispanic, 4 = Other) ---
+race_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_race") %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(sensitivity_race) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n()) %>%
+  summarise(
+    variable = "Race",
+    isolated_effect = mean_gap[sensitivity_race == 2] - mean_gap[sensitivity_race == 1],
+    comparison = "Black - White",
+    n = sum(n)
+  )
+
+# --- Political (1 = Very liberal, 2 = Liberal, 3 = Moderate, 4 = Conservative, 5 = Very conservative) ---
+political_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_political") %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(sensitivity_ideology) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n()) %>%
+  summarise(
+    variable = "Political",
+    isolated_effect = mean_gap[sensitivity_ideology == 2] - mean_gap[sensitivity_ideology == 4],
+    comparison = "Liberal - Conservative",
+    n = sum(n)
+  )
+
+# --- Income (1 = <$50k, 2 = $50k-$100k, 3 = $100k+) ---
+income_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_income") %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(sensitivity_income) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n()) %>%
+  summarise(
+    variable = "Income",
+    isolated_effect = mean_gap[sensitivity_income == 1] - mean_gap[sensitivity_income == 3],
+    comparison = "Low - High",
+    n = sum(n)
+  )
+
+# --- Region (1 = Northeast, 2 = Midwest, 3 = South, 4 = West) ---
+region_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_region") %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(sensitivity_region) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n()) %>%
+  summarise(
+    variable = "Region",
+    isolated_effect = mean_gap[sensitivity_region == 3] - mean_gap[sensitivity_region == 1],
+    comparison = "South - Northeast",
+    n = sum(n)
+  )
+
+# --- Education (1 = Less than HS, 3 = Some college, 4 = Bachelor's+) ---
+education_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_education") %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(sensitivity_education) %>%
+  summarise(mean_gap = mean(gap, na.rm = TRUE), n = n()) %>%
+  summarise(
+    variable = "Education",
+    isolated_effect = mean_gap[sensitivity_education == 1] - mean_gap[sensitivity_education == 4],
+    comparison = "Low - High",
+    n = sum(n)
+  )
+
+# --- Age (continuous) ---
+age_isolated <- combined_df %>%
+  filter(persona_template == "sensitivity_age") %>%
+  mutate(
+    gap = llm_response_numeric - human_response,
+    age_num = as.numeric(sensitivity_age)
+  ) %>%
+  summarise(
+    variable = "Age",
+    isolated_effect = cor(age_num, gap, use = "complete.obs"),
+    comparison = "Correlation",
+    n = n()
+  )
+
+```
+
+```{r}
+# ============================================================================
+# STEP 2: Combine All Isolated Effects
+# ============================================================================
+
+all_isolated_effects <- bind_rows(
+  gender_isolated,
+  race_isolated,
+  political_isolated,
+  income_isolated,
+  region_isolated,
+  education_isolated,
+  age_isolated
+)
+
+print(all_isolated_effects)
+
+```
+
+### Controlled Effects (Full Persona Regression)
+
+```{r}
+# ============================================================================
+# STEP 3: Extract Controlled Effects from Regression Model
+# ============================================================================
+
+# Extract coefficients from the gap model
+gap_coefs <- coef(gap)
+print("Available coefficients in model:")
+print(names(gap_coefs))
+
+# Extract relevant coefficients
+controlled_effects <- tibble(
+  variable = c("Gender", "Race", "Political", "Income", "Region", "Education", "Age"),
+  controlled_effect = c(
+    gap_coefs["demo_genderFemale"],
+    gap_coefs["demo_raceBlack, non-Hispanic"],
+    gap_coefs["demo_ideologyLiberal"] - gap_coefs["demo_ideologyConservative"],
+    -gap_coefs["demo_income_category"],  # Negative because higher income = higher code, we want Low - High
+    gap_coefs["demo_region4South"] - gap_coefs["demo_region4Northeast"],
+    -gap_coefs["demo_educ_category"],    # Negative because higher educ = higher code, we want Low - High
+    gap_coefs["demo_age"]
+  ),
+  comparison = c(
+    "Female - Male",
+    "Black - White",
+    "Liberal - Conservative",
+    "Low - High",
+    "South - Northeast",
+    "Low - High",
+    "Per year"
+  )
+)
+print(controlled_effects)
+```
+
+
+### Isolated vs. Controlled Effeects Comparision
+
+
+```{r}
+# ============================================================================
+# STEP 4: Compare Isolated vs Controlled
+# ============================================================================
+
+comparison_table <- all_isolated_effects %>%
+  select(variable, isolated_effect, comparison, n) %>%
+  left_join(
+    controlled_effects %>% select(variable, controlled_effect),
+    by = "variable"
+  ) %>%
+  mutate(
+    sign_reversal = sign(isolated_effect) != sign(controlled_effect),
+    difference = isolated_effect - controlled_effect
+  )
+
+print(comparison_table)
+```
+
+### Summary
+```{r}
+# ============================================================================
+# STEP 5: Summary
+# ============================================================================
+cat("Variables with sign reversal:\n")
+print(comparison_table %>% filter(sign_reversal == TRUE) %>% pull(variable))
+cat("\nVariables WITHOUT sign reversal:\n")
+print(comparison_table %>% filter(sign_reversal == FALSE) %>% pull(variable))
+
+```
+
+### Outputs
+
+#### Tables
+
+```{r}
+# ============================================================================
+# Sensitivity Analysis: Summary Table and Visualization
+# ============================================================================
+
+library(tidyverse)
+library(kableExtra)
+library(ggplot2)
+
+# ============================================================================
+# A) SUMMARY TABLE
+# ============================================================================
+
+# Create clean comparison table
+sensitivity_table <- comparison_table %>%
+  mutate(
+    Variable = variable,
+    Comparison = comparison,
+    Isolated = round(isolated_effect, 3),
+    Controlled = round(controlled_effect, 3),
+    Difference = round(difference, 3),
+    `Sign Reversal` = ifelse(sign_reversal, "Yes", "No")
+  ) %>%
+  select(Variable, Comparison, Isolated, Controlled, Difference, `Sign Reversal`)
+
+# Print to console
+print(sensitivity_table)
+
+# Create LaTeX table using kbl
+tab_sensitivity <- sensitivity_table %>%
+  kbl(
+    format = "latex",
+    booktabs = TRUE,
+    caption = "Isolated vs. Controlled Effects: Single-Variable Sensitivity Analysis",
+    label = "tab:sensitivity",
+    align = c("l", "l", "r", "r", "r", "c"),
+    col.names = c("Variable", "Comparison", "Isolated", "Controlled", "Difference", "Sign Reversal")
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position"),
+    font_size = 10
+  ) %>%
+  add_header_above(c(" " = 2, "Effect Size" = 3, " " = 1)) %>%
+  footnote(
+    general = "Isolated effects from single-variable persona tests (N = 12,000 each). Controlled effects from full-persona regression with demographic controls and question/model fixed effects.",
+    general_title = "Note: ",
+    footnote_as_chunk = TRUE,
+    threeparttable = TRUE
+  )
+
+# Save as .tex file
+unlink(file.path(output_dir_path, "tables/tab_sensitivity.tex"))
+cat(tab_sensitivity, file = file.path(output_dir_path, "tables/tab_sensitivity.tex"))
+
+cat("Table saved to:", file.path(output_dir_path, "tables/tab_sensitivity.tex"), "\n")
+```
+
+
+#### Visualization
+```{r}
+# ============================================================================
+# B) VISUALIZATION
+# ============================================================================
+
+# Prepare data for plotting
+plot_data <- comparison_table %>%
+  select(variable, isolated_effect, controlled_effect, sign_reversal) %>%
+  pivot_longer(
+    cols = c(isolated_effect, controlled_effect),
+    names_to = "specification",
+    values_to = "effect"
+  ) %>%
+  mutate(
+    specification = factor(
+      specification,
+      levels = c("isolated_effect", "controlled_effect"),
+      labels = c("Isolated\n(Single Variable)", "Controlled\n(Full Persona)")
+    ),
+    variable = factor(
+      variable,
+      levels = c("Gender", "Race", "Region", "Education", "Political", "Income", "Age")
+    ),
+    reversal_group = ifelse(sign_reversal, "Sign Reversal", "No Reversal")
+  )
+
+# Create plot
+p_sensitivity <- ggplot(plot_data, aes(x = variable, y = effect, fill = specification)) +
+  geom_col(position = position_dodge(0.8), width = 0.7, alpha = 0.9) +
+  geom_hline(yintercept = 0, linetype = "solid", linewidth = 0.5, alpha = 0.5) +
+  scale_fill_manual(
+    values = c("Isolated\n(Single Variable)" = "#3498db", "Controlled\n(Full Persona)" = "#e74c3c")
+  ) +
+  labs(
+    x = NULL,
+    y = "Effect Size",
+    fill = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "top",
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank()
+  )
+
+print(p_sensitivity)
+
+# Save plot
+ggsave(
+  filename = file.path(output_dir_path, "figs/fig_sensitivity.png"),
+  plot = p_sensitivity,
+  width = 8,
+  height = 5,
+  dpi = 300
+)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/fig_sensitivity.pdf"),
+  plot = p_sensitivity,
+  device = "pdf",
+  width = 8, height = 5, dpi = 300
+)
+
+# ggsave(
+#   filename = file.path(output_dir_path, "figs/fig_sensitivity.pdf"),
+#   plot = p_sensitivity,
+#   width = 8,
+#   height = 5
+# )
+
+cat("Figure saved to:", file.path(output_dir_path, "figs/fig_sensitivity.png"), "\n")
+# cat("Figure saved to:", file.path(output_dir_path, "figs/fig_sensitivity.pdf"), "\n")
+```
+
+## Saturation Analysis
+
+```{r}
+
+combined_saturation <- read.csv("../results/all_saturation.csv")
+
+# Check the structure of saturation data
+print("Unique saturation levels:")
+table(combined_saturation$saturation_n_vars)
+
+print("Saturation names:")
+unique(combined_saturation$saturation_name)
+
+print("Variables included at each level:")
+combined_saturation %>%
+  distinct(saturation_n_vars, saturation_variables) %>%
+  arrange(desc(saturation_n_vars)) %>%
+  head(20)
+
+print("Sample sizes by saturation level:")
+combined_saturation %>%
+  count(saturation_n_vars) %>%
+  print()
+
+```
+
+### Effects at Each Level
+```{r}
+# --- Level 7: Full Persona (from df_final) ---
+level_7 <- df_final %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  summarise(
+    n_vars = 7,
+    variables = "All (full persona)",
+    
+    # Gender effect
+    female_gap = mean(gap[demo_gender == "Female"], na.rm = TRUE),
+    male_gap = mean(gap[demo_gender == "Male"], na.rm = TRUE),
+    gender_effect = female_gap - male_gap,
+    
+    # Race effect
+    black_gap = mean(gap[demo_race == "Black, non-Hispanic"], na.rm = TRUE),
+    white_gap = mean(gap[demo_race == "White, non-Hispanic"], na.rm = TRUE),
+    race_effect = black_gap - white_gap,
+    
+    n = n()
+  )
+
+# --- Levels 6-2: Saturation (from combined_saturation) ---
+levels_6_to_2 <- combined_saturation %>%
+  filter(persona_template %in% c("saturation_6vars_no_political", 
+                                  "saturation_5vars",
+                                  "saturation_4vars", 
+                                  "saturation_3vars",
+                                  "saturation_2vars")) %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  group_by(saturation_n_vars, saturation_variables) %>%
+  summarise(
+    # Gender effect
+    female_gap = mean(gap[demo_gender == 2], na.rm = TRUE),
+    male_gap = mean(gap[demo_gender == 1], na.rm = TRUE),
+    gender_effect = female_gap - male_gap,
+    
+    # Race effect
+    black_gap = mean(gap[demo_race == 2], na.rm = TRUE),
+    white_gap = mean(gap[demo_race == 1], na.rm = TRUE),
+    race_effect = black_gap - white_gap,
+    
+    n = n(),
+    .groups = "drop"
+  ) %>%
+  rename(n_vars = saturation_n_vars, variables = saturation_variables)
+
+# --- Level 1: Single Variable (from combined_df) ---
+level_1_gender <- combined_df %>%
+  filter(persona_template == "sensitivity_gender") %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  summarise(
+    gender_effect = mean(gap[sensitivity_gender == 2], na.rm = TRUE) - 
+                    mean(gap[sensitivity_gender == 1], na.rm = TRUE),
+    n_gender = n()
+  )
+
+level_1_race <- combined_df %>%
+  filter(persona_template == "sensitivity_race") %>%
+  filter(!is.na(llm_response_numeric) & !is.na(human_response)) %>%
+  mutate(gap = llm_response_numeric - human_response) %>%
+  summarise(
+    race_effect = mean(gap[sensitivity_race == 2], na.rm = TRUE) - 
+                  mean(gap[sensitivity_race == 1], na.rm = TRUE),
+    n_race = n()
+  )
+
+level_1 <- tibble(
+  n_vars = 1,
+  variables = "Single variable",
+  gender_effect = level_1_gender$gender_effect,
+  race_effect = level_1_race$race_effect,
+  n_gender = level_1_gender$n_gender,
+  n_race = level_1_race$n_race
+)
+
+# --- Combine All Levels (handle different n column structures) ---
+saturation_results <- bind_rows(
+  level_7 %>% mutate(n_gender = n, n_race = n),
+  levels_6_to_2 %>% mutate(n_gender = n, n_race = n),
+  level_1
+) %>%
+  arrange(desc(n_vars)) %>%
+  mutate(
+    # Mark if race is valid (included in persona)
+    race_valid = n_vars >= 4 | n_vars == 1,
+    race_effect_display = ifelse(race_valid, round(race_effect, 3), NA)
+  ) %>%
+  select(n_vars, variables, gender_effect, race_effect, race_effect_display, n_gender, n_race)
+
+print("============================================")
+print("SATURATION ANALYSIS RESULTS")
+print("============================================")
+print(saturation_results)
+
+# --- Summary Table ---
+saturation_summary <- saturation_results %>%
+  mutate(
+    `N Variables` = n_vars,
+    `Variables Included` = case_when(
+      n_vars == 7 ~ "All",
+      n_vars == 6 ~ "All except political",
+      n_vars == 5 ~ "All except political, region",
+      n_vars == 4 ~ "All except political, region, education",
+      n_vars == 3 ~ "gender, income, age",
+      n_vars == 2 ~ "gender, income",
+      n_vars == 1 ~ "Single variable only"
+    ),
+    `Gender Effect` = round(gender_effect, 3),
+    `Race Effect` = race_effect_display,
+    N = ifelse(n_vars == 1, 
+               paste0("G:", format(n_gender, big.mark = ","), " / R:", format(n_race, big.mark = ",")),
+               format(n_gender, big.mark = ","))
+  ) %>%
+  select(`N Variables`, `Variables Included`, `Gender Effect`, `Race Effect`, N)
+
+print(saturation_summary)
+```
+
+
+### Outputs
+
+#### Tables
+```{r}
+# ============================================================================
+# A) CREATE SATURATION RESULTS TABLE
+# ============================================================================
+
+# Prepare table data
+saturation_table <- saturation_results %>%
+  mutate(
+    `N Variables` = n_vars,
+    `Variables Included` = case_when(
+      n_vars == 7 ~ "All",
+      n_vars == 6 ~ "All except political",
+      n_vars == 5 ~ "All except political, region",
+      n_vars == 4 ~ "All except political, region, education",
+      n_vars == 3 ~ "Gender, income, age",
+      n_vars == 2 ~ "Gender, income",
+      n_vars == 1 ~ "Single variable only"
+    ),
+    `Gender Effect` = round(gender_effect, 3),
+    `Race Effect` = ifelse(is.na(race_effect_display), "---", as.character(race_effect_display)),
+    N = ifelse(n_vars == 1,
+               paste0(format(n_gender, big.mark = ","), " / ", format(n_race, big.mark = ",")),
+               format(n_gender, big.mark = ","))
+  ) %>%
+  select(`N Variables`, `Variables Included`, `Gender Effect`, `Race Effect`, N)
+
+print(saturation_table)
+
+# Create LaTeX table
+tab_saturation <- saturation_table %>%
+  kbl(
+    format = "latex",
+    booktabs = TRUE,
+    escape = FALSE,
+    caption = "Saturation Analysis: Gender and Race Effects by Number of Persona Variables",
+    label = "tab:saturation",
+    align = c("c", "l", "r", "r", "r"),
+    col.names = c("N Variables", "Variables Included", "Gender", "Race", "N")
+  ) %>%
+  kable_styling(
+    latex_options = c("hold_position"),
+    font_size = 10
+  ) %>%
+  add_header_above(c(" " = 2, "Effect Size" = 2, " " = 1)) %>%
+  footnote(
+    general = "Gender effect: Female $-$ Male. Race effect: Black $-$ White. Race effect not estimable at levels 2-3 because race was not included in the persona. Positive values indicate greater LLM overestimation for the first group. Level 7 uses full-persona data (N = 113,373). Levels 2-6 use saturation test data (N $\\\\approx$ 60,000 each). Level 1 uses single-variable test data (N shown as Gender / Race).",
+    general_title = "Note: ",
+    footnote_as_chunk = TRUE,
+    threeparttable = TRUE,
+    escape = FALSE
+  )
+
+# Save table
+unlink(file.path(output_dir_path, "tables/tab_saturation.tex"))
+cat(tab_saturation, file = file.path(output_dir_path, "tables/tab_saturation.tex"))
+cat("Table saved to:", file.path(output_dir_path, "tables/tab_saturation.tex"), "\n")
+```
+
+#### Visualization
+```{r}
+# ============================================================================
+# B) VISUALIZATION
+# ============================================================================
+
+# Prepare data for plotting
+plot_saturation <- saturation_results %>%
+  select(n_vars, gender_effect, race_effect) %>%
+  pivot_longer(
+    cols = c(gender_effect, race_effect),
+    names_to = "variable",
+    values_to = "effect"
+  ) %>%
+  mutate(
+    variable = factor(
+      variable,
+      levels = c("gender_effect", "race_effect"),
+      labels = c("Gender (Female - Male)", "Race (Black - White)")
+    ),
+    n_vars = factor(n_vars)
+  )
+
+# Create plot
+p_saturation <- ggplot(plot_saturation, aes(x = n_vars, y = effect, color = variable, group = variable)) +
+  geom_hline(yintercept = 0, linetype = "solid", linewidth = 0.5, alpha = 0.5) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  scale_color_manual(values = c("Gender (Female - Male)" = "#e74c3c", "Race (Black - White)" = "#3498db")) +
+  scale_x_discrete(labels = c("1" = "1\n(Single)", "2" = "2", "3" = "3", "4" = "4", "5" = "5", "6" = "6", "7" = "7\n(Full)")) +
+  labs(
+    x = "Number of Variables in Persona",
+    y = "Effect Size",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "top",
+    panel.grid.minor = element_blank()
+  )
+
+print(p_saturation)
+
+# Save plot
+ggsave(
+  filename = file.path(output_dir_path, "figs/fig_saturation.png"),
+  plot = p_saturation,
+  width = 8,
+  height = 5,
+  dpi = 300
+)
+
+ggsave(
+  filename = file.path(output_dir_path, "figs/fig_saturation.pdf"),
+  plot = p_saturation,
+  device = "pdf",
+  width = 8, height = 5, dpi = 300
+)
+
+# ggsave(
+#   filename = file.path(output_dir_path, "figs/fig_saturation.pdf"),
+#   plot = p_saturation,
+#   width = 8,
+#   height = 5
+# )
+
+cat("Figure saved to:", file.path(output_dir_path, "figs/fig_saturation.png"), "\n")
+# cat("Figure saved to:", file.path(output_dir_path, "figs/fig_saturation.pdf"), "\n")
+
+
+```
+
+## Robustness: Non-random missingness on Timing
+
+```{r robustness_exclude_timing}
+# ============================================================
+# Robustness — non-random missingness on `when_harm_US`
+# Re-run the key analyses with the timing item removed (all models)
+# ============================================================
+library(fixest); library(dplyr)
+
+df_full   <- df_final
+df_robust <- df_final %>% filter(question != "when_harm_US")
+
+## 1) Compression: mean per-question variance ratio ----
+vr <- function(d) d %>% group_by(question) %>%
+  summarise(r = var(llm_scaled, na.rm = TRUE) / var(human_scaled, na.rm = TRUE),
+            .groups = "drop")
+cat("Mean variance ratio — all 20 items :", round(mean(vr(df_full)$r,   na.rm = TRUE), 3), "\n")
+cat("Mean variance ratio — excl. timing :", round(mean(vr(df_robust)$r, na.rm = TRUE), 3), "\n\n")
+
+## 2) Pooled gender effect ----
+f_pooled <- response_gap ~ demo_gender + demo_age + demo_race + demo_ideology +
+  demo_educ_category + demo_income_category + demo_region4 + religious | question + llm_model
+gap_full   <- feols(f_pooled, cluster = ~case_id, data = df_full)
+gap_robust <- feols(f_pooled, cluster = ~case_id, data = df_robust)
+
+## 3) Race-stratified gender x ideology ----
+f_race <- response_gap ~ demo_gender * demo_ideology + demo_age + demo_educ_category +
+  demo_region4 + demo_income_category + religious | question + llm_model
+fit_race <- function(d, race) feols(f_race, cluster = ~case_id,
+                                    data = d %>% filter(demo_race == race))
+blk_full <- fit_race(df_full,   "Black, non-Hispanic")
+blk_rob  <- fit_race(df_robust, "Black, non-Hispanic")
+his_full <- fit_race(df_full,   "Hispanic")
+his_rob  <- fit_race(df_robust, "Hispanic")
+
+etable(gap_full, gap_robust, keep = "Female",
+       headers = c("All 20", "Excl. timing"),
+       title = "Pooled gender effect: full vs. timing-excluded",
+       digits = 3, signif.code = c("***"=0.01,"**"=0.05,"*"=0.1))
+
+etable(blk_full, blk_rob, his_full, his_rob, keep = "Female",
+       headers = c("Black (all)","Black (excl.)","Hispanic (all)","Hispanic (excl.)"),
+       title = "Race-stratified gender x ideology: full vs. timing-excluded",
+       digits = 3, signif.code = c("***"=0.01,"**"=0.05,"*"=0.1))
+
+```
+
+```{r robustness_table_timing}
+# LaTeX table: gender + intersectional effects, full vs. timing-excluded
+tab_robust_timing <- fixest::etable(
+  gap_full, gap_robust, blk_full, blk_rob, his_full, his_rob,
+  tex         = TRUE,
+  title       = "Robustness of gender and intersectional effects to excluding the timing item (when\\_harm\\_US).",
+  headers     = c("Pooled: all 20", "Pooled: excl.", "Black: all 20", "Black: excl.",
+                  "Hispanic: all 20", "Hispanic: excl."),
+  label       = "tab:robust_timing",
+  keep        = "Female",
+  depvar      = FALSE,
+  digits      = 3,
+  signif.code = c("***" = 0.01, "**" = 0.05, "*" = 0.1)
+)
+
+unlink(file.path(output_dir_path, "tables/tab_robust_timing.tex"))
+cat(tab_robust_timing, file = file.path(output_dir_path, "tables/tab_robust_timing.tex"))
+```
+
+## Gender by Race
+
+```{r tab_gender_by_race}
+# Human responses are a property of (respondent x question); LLM responses also vary by model.
+# De-duplicate the human side so differential model missingness cannot reweight it.
+human_side <- df_final %>%
+  distinct(case_id, question, .keep_all = TRUE) %>%
+  group_by(demo_race, demo_gender) %>%
+  summarise(n = n_distinct(case_id),
+            human = mean(human_scaled, na.rm = TRUE), .groups = "drop")
+
+llm_side <- df_final %>%
+  group_by(demo_race, demo_gender) %>%
+  summarise(llm = mean(llm_scaled, na.rm = TRUE), .groups = "drop")
+
+gender_race <- left_join(human_side, llm_side, by = c("demo_race", "demo_gender")) %>%
+  pivot_wider(names_from = demo_gender, values_from = c(n, human, llm)) %>%
+  mutate(human_diff = human_Female - human_Male,
+         llm_diff   = llm_Female   - llm_Male) %>%
+  select(demo_race, n_Male, n_Female,
+         human_Male, human_Female, human_diff,
+         llm_Male, llm_Female, llm_diff)
+
+tab_gender_by_race <- gender_race %>%
+  kbl(format = "latex", booktabs = TRUE, digits = 3, escape = FALSE,
+      caption = "Mean scaled climate responses by race and gender: humans versus LLM predictions",
+      label = "gender_by_race",
+      col.names = c("Race/Ethnicity", "Male", "Female",
+                    "Male", "Female", "F $-$ M",
+                    "Male", "Female", "F $-$ M")) %>%
+  add_header_above(c(" " = 1, "Respondents" = 2, "Human" = 3, "LLM" = 3)) %>%
+  kable_styling(latex_options = "hold_position")
+
+gender_race
+
+unlink(file.path(output_dir_path, "tables/tab_gender_by_race.tex"))
+cat(tab_gender_by_race, file = file.path(output_dir_path, "tables/tab_gender_by_race.tex"))
+```
+
+## LLM-Human Scaled Gap
+```{r tab_gap_by_race_ideology}
+
+ideo_order <- c("Very Liberal","Liberal","Moderate","Conservative","Very Conservative")
+
+by_gender <- df_final %>%
+  group_by(demo_race, demo_ideology, demo_gender) %>%
+  summarise(gap = mean(response_gap, na.rm = TRUE), .groups = "drop") %>%
+  pivot_wider(names_from = demo_gender, values_from = gap)
+
+gap_tab <- df_final %>%
+  group_by(demo_race, demo_ideology) %>%
+  summarise(Overall = mean(response_gap, na.rm = TRUE),
+            n = n_distinct(case_id), .groups = "drop") %>%
+  left_join(by_gender, by = c("demo_race","demo_ideology")) %>%
+  mutate(demo_ideology = factor(as.character(demo_ideology), levels = ideo_order)) %>%
+  arrange(demo_race, demo_ideology) %>%
+  select(demo_race, demo_ideology, n, Male, Female, Overall)
+
+gap_tab
+
+tab_gap_by_race_ideology <- gap_tab %>%
+  kbl(format = "latex", booktabs = TRUE, digits = 3, escape = FALSE,
+      caption = "Mean LLM--human scaled gap by race, ideology, and gender",
+      label = "gap_by_race_ideology",
+      col.names = c("Race/Ethnicity","Ideology","$n$","Male","Female","Overall")) %>%
+  add_header_above(c(" " = 3, "Mean gap (LLM $-$ human)" = 3), escape = FALSE) %>%
+  kable_styling(latex_options = "hold_position")
+
+unlink(file.path(output_dir_path, "tables/tab_gap_by_race_ideology.tex"))
+cat(tab_gap_by_race_ideology, file = file.path(output_dir_path, "tables/tab_gap_by_race_ideology.tex"))
+```
+
+```{r dependence, echo=FALSE, message=FALSE, warning=FALSE}
+# Dependence structure of the analytic sample.
+# Every human respondent is paired with six models and twenty items, so rows are
+# not independent. This chunk reports the design counts and decomposes the
+# residual variance of the pooled model behind Table 1 by respondent and by model.
+
+vars_used <- c("response_gap", "demo_gender", "demo_age", "demo_race", "demo_ideology",
+               "demo_educ_category", "demo_income_category", "demo_region4", "religious",
+               "question", "llm_model", "case_id")
+
+dep_df <- df_final %>%
+  dplyr::select(dplyr::all_of(vars_used)) %>%
+  tidyr::drop_na()
+
+stopifnot(nrow(dep_df) == nobs(gap))      # the rows here must be the rows the model used
+dep_df$e <- as.numeric(resid(gap))
+
+n_resp <- dplyr::n_distinct(dep_df$case_id)
+n_mod  <- dplyr::n_distinct(dep_df$llm_model)
+n_item <- dplyr::n_distinct(dep_df$question)
+
+cat("\n=== Design counts ===\n")
+cat(sprintf("respondents %d x models %d x items %d = %s cells; analytic rows %s\n",
+            n_resp, n_mod, n_item,
+            format(n_resp * n_mod * n_item, big.mark = ","),
+            format(nrow(dep_df), big.mark = ",")))
+
+# One-way random-effects ICC for unbalanced groups, by method of moments.
+icc1 <- function(e, g) {
+  d   <- data.frame(e = e, g = g)
+  k   <- dplyr::n_distinct(d$g)
+  grp <- d %>% dplyr::group_by(g) %>%
+    dplyr::summarise(n = dplyr::n(), m = mean(e), v = var(e), .groups = "drop")
+  msb <- sum(grp$n * (grp$m - mean(d$e))^2) / (k - 1)
+  msw <- sum((grp$n - 1) * grp$v, na.rm = TRUE) / (nrow(d) - k)
+  n0  <- (nrow(d) - sum(grp$n^2) / nrow(d)) / (k - 1)
+  max(0, (msb - msw) / (msb + (n0 - 1) * msw))
+}
+
+icc_resp <- icc1(dep_df$e, dep_df$case_id)
+icc_mod  <- icc1(dep_df$e, dep_df$llm_model)
+
+cat("\n=== Share of residual variance at each level ===\n")
+cat(sprintf("respondent %.3f | model %.3f\n", icc_resp, icc_mod))
+
+# Residual correlation between two models answering for the same respondent.
+wide <- dep_df %>%
+  dplyr::group_by(case_id, llm_model) %>%
+  dplyr::summarise(e = mean(e), .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = llm_model, values_from = e)
+
+cm <- cor(dplyr::select(wide, -case_id), use = "pairwise.complete.obs")
+cat("\n=== Within-respondent residual correlation across models ===\n")
+cat(sprintf("mean pairwise r = %.3f (range %.3f to %.3f, %d pairs)\n",
+            mean(cm[upper.tri(cm)]), min(cm[upper.tri(cm)]),
+            max(cm[upper.tri(cm)]), sum(upper.tri(cm))))
+```

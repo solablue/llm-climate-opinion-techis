@@ -1,0 +1,20 @@
+\begin{table}[H]
+\caption{Response Agreement and Measured Compression Under Persona Conditioning}\label{tab:decoding}
+\begin{adjustbox}{center}
+\begin{tabular}[t]{lrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Response agreement} & \multicolumn{2}{c}{Measured compression} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-6}
+ & A (temp 0) & B (temp 0) & C (temp 1) & A (temp 0) & C (temp 1) \\
+\midrule
+Llama-3 & 100.0\% & 100.0\% & 43.6\% & 84.6\% & 70.5\% \\
+Gemma-3 & 100.0\% & 100.0\% & 89.3\% & 43.8\% & 43.7\% \\
+Phi-4 & 100.0\% & 100.0\% & 55.7\% & 30.5\% & 28.5\% \\
+Mistral & 100.0\% & 100.0\% & 79.3\% & 29.3\% & 28.2\% \\
+GPT-4o & 91.0\% & 92.4\% & 70.4\% & 33.6\% & 33.1\% \\
+GPT-5 & --- & --- & 85.1\% & --- & 34.6\% \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\noindent\parbox{0.8\textwidth}{\vspace{0.5em}\small\textit{Note:} Response agreement is the percentage of (persona, item) cells returning an identical response across three repeats of the same configuration, computed over cells where all three returned a response. Measured compression is one minus the mean per-question ratio of model variance to human variance, averaged over the three repeats. Setting A is the configuration used for the main results; setting B holds temperature at 0 and moves top\_p to the opposite end of its range; setting C samples at temperature 1. GPT-5 ran setting C only, since the API coerces its temperature, and returned parseable responses for 93.4--94.3\% of queries across its three repeats. Compression levels are not comparable to the compression figures in Section~\ref{subsec:compression}: these 76 personas were stratified across all 40 race by gender by ideology cells rather than drawn to be representative, so only the contrast between settings is interpretable.}
+\end{table}

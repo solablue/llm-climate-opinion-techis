@@ -1,0 +1,42 @@
+# API keys (sensitive)
+api_keys.yaml
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+*.egg
+dist/
+build/
+venv/
+.venv/
+env/
+.env
+
+# Results (large files)
+results/
+*.csv.bak
+
+# CCAM survey data (not redistributable): download from https://osf.io/jw79p/
+# Only the synthetic 10-row test fixture is tracked.
+data/*
+!data/climate_survey_sample_public.csv
+
+# Rendered analysis report: knitting with the survey data prints respondent rows
+analysis/analysis.html
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jupyter
+.ipynb_checkpoints/

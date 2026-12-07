@@ -1,0 +1,19 @@
+Data license: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Copyright (c) 2025-2026 Sola Kim, Jieshu Wang, Marco A. Janssen, and John M. Anderies
+
+The large language model responses in results.tar.gz, and the tables and
+figures in analysis/tables/ and analysis/figs/, are licensed under CC BY 4.0.
+You may share and adapt them for any purpose, provided you give appropriate
+credit, link to the license, and indicate if changes were made. Please cite
+the accompanying article in Technology in Society.
+
+Not covered by this license
+- Climate Change in the American Mind (CCAM) survey data. They are not included
+  in this repository and remain subject to the terms of the Yale Program on
+  Climate Change Communication. Download them from https://osf.io/jw79p/.
+- The CCAM item wording and response options in config/questions.yaml, which
+  are reproduced from the CCAM instrument so that the prompts can be rebuilt.
+- data/climate_survey_sample_public.csv contains invented values for testing
+  and no survey responses.

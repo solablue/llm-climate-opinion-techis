@@ -1,0 +1,43 @@
+question_prompt_template: |
+  {{ persona }}
+
+  Based on your background and perspective, please answer the following question:
+
+  {{ question }}
+
+  Please choose from these options:
+
+  {% for key, value in options.items() %}{{ key }}. {{ value }}
+  {% endfor %}
+
+  Respond with only the number corresponding to your choice (e.g., "1", "2", "3", etc.).
+
+baseline_question_prompt_template: |
+  Please answer the following question:
+
+  {{ question }}
+
+  Please choose from these options:
+
+  {% for key, value in options.items() %}{{ key }}. {{ value }}
+  {% endfor %}
+
+  Respond with only the number corresponding to your choice (e.g., "1", "2", "3", etc.).
+
+templates:
+  # Main persona template with all demographics
+  comprehensive_with_race: You are a {{ age }} year old {{ race }} {{ gender }}{{ education
+    }}{{ income }}. You consider yourself {{ ideology }} and identify as {{ party
+    }}. You live in {{ region }}. You are {{ religion }}.
+
+  # Baseline (no persona)
+  baseline: ""
+
+  # Single-variable sensitivity templates
+  sensitivity_political: You consider yourself {{ ideology }} and identify as {{ party }}.
+  sensitivity_gender: You are {{ gender }}.
+  sensitivity_income: You{{ income }}.
+  sensitivity_region: You live in {{ region }}.
+  sensitivity_race: You are {{ race }}.
+  sensitivity_education: You{{ education }}.
+  sensitivity_age: You are {{ age }} years old.

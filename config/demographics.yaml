@@ -1,0 +1,59 @@
+mappings:
+  age_category:
+    '1': 18-34 years old
+    '2': 35-54 years old
+    '3': 55+ years old
+  educ_category:
+    '1': with less than a high school education
+    '2': with a high school education
+    '3': with some college education
+    '4': with a bachelor's degree or higher
+  gender:
+    '1': male
+    '2': female
+  ideology:
+    '1': very liberal
+    '2': somewhat liberal
+    '3': moderate/middle of the road
+    '4': somewhat conservative
+    '5': very conservative
+  income_category:
+    '1': with a household income of less than $50,000
+    '2': with a household income between $50,000-$99,999
+    '3': with a household income of $100,000 or more
+  party_w_leaners:
+    '1': Republican
+    '2': Democrat
+    '3': Independent
+    '4': no party affiliation
+  region4:
+    '1': the Northeast
+    '2': the Midwest
+    '3': the South
+    '4': the West
+  race:
+    '1': White, non-Hispanic
+    '2': Black, non-Hispanic
+    '3': Other, non-Hispanic
+    '4': Hispanic
+  religion:
+    mappings:
+      not_religious: not religious
+      religious: religious
+    not_religious:
+    - 13
+    - 14
+    - 15
+    religious:
+    - 1
+    - 2
+    - 3
+    - 4
+    - 5
+    - 6
+    - 7
+    - 8
+    - 9
+    - 10
+    - 11
+    - 12

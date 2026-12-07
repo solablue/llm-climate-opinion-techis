@@ -1,0 +1,33 @@
+experiments:
+  baseline:
+    description: Baseline experiment with all demographic variables
+    included_variables: all
+    persona_template: comprehensive
+    questions:
+    - happening
+    - worry
+    sample_size: 1000
+  minimal:
+    description: Minimal demographic information
+    included_variables:
+    - gender
+    - age
+    persona_template: minimal
+    questions:
+    - happening
+    - worry
+    sample_size: 1000
+  no_politics:
+    description: Experiment without political variables
+    included_variables:
+    - gender
+    - age
+    - educ_category
+    - income_category
+    - region4
+    - religion
+    persona_template: no_politics
+    questions:
+    - happening
+    - worry
+    sample_size: 1000
