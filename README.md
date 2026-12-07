@@ -53,6 +53,6 @@ If you use this repository, please cite the article and the archived version of 
 
 Kim, S., Wang, J., Janssen, M. A., & Anderies, J. M. (2026). How large language models misrepresent American climate opinions. *Technology in Society*, forthcoming.
 
-Kim, S., Wang, J., Janssen, M. A., & Anderies, J. M. (2026). *Code and model responses for "How Large Language Models Misrepresent American Climate Opinions"* [Software and data]. Zenodo. DOI to follow.
+Kim, S., Wang, J., Janssen, M. A., & Anderies, J. M. (2026). *Code and model responses for "How Large Language Models Misrepresent American Climate Opinions"* [Software and data]. Zenodo. https://doi.org/10.5281/zenodo.24957711
 
 Questions about the code or data: Sola Kim (sola [at] asu [dot] edu).
