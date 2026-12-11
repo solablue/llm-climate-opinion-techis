@@ -51,7 +51,7 @@ The code is released under the MIT License (`LICENSE`). The model responses in `
 
 If you use this repository, please cite the article and the archived version of the repository:
 
-Kim, S., Wang, J., Janssen, M. A., & Anderies, J. M. (2026). How large language models misrepresent American climate opinions. *Technology in Society*, forthcoming.
+Kim, S., Wang, J., Janssen, M. A., & Anderies, J. M. (2027). How large language models misrepresent American climate opinions. *Technology in Society*, *91*(1), Article 103638. https://doi.org/10.1016/j.techsoc.2026.103638
 
 Kim, S., Wang, J., Janssen, M. A., & Anderies, J. M. (2026). *Code and model responses for "How Large Language Models Misrepresent American Climate Opinions"* [Software and data]. Zenodo. https://doi.org/10.5281/zenodo.24957711
 
